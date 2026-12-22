@@ -60,10 +60,17 @@ marina experience* the way Linux mods here actually work.
 4. **Buy / register** — deducts cash (`PED::SET_PED_MONEY`), refuses when
    funds are short, adds to fleet, confirms via hint.
 5. **Fleet management** — list owned boats with state (active/stored), max 5.
-6. **Recall** — spawn the chosen boat in the water near the marina using
+6. **Recall** — spawn the chosen boat **right next to the player** using
    `VISE::_CREATE_VEHICLE` (VISE's synchronous spawn hook; proven by the
    leonida-patrol mod), mark it a mission entity so the game keeps it, retry
-   while the spawn queue is busy, settle it, player boards it.
+   while the spawn queue is busy. *Finding the hull:* `GET_CLOSEST_VEHICLE`
+   proved unreliable in this build, so boats are located via leonida's
+   `PED::GET_PED_NEARBY_VEHICLES` enumeration — snapshot the vehicles already
+   out, then adopt the new matching hull. *Why next to the player:* the game
+   only streams vehicles in near the player, so a distant spawn point (the
+   marina slip, or a saved "last position") never materialises — leonida's
+   showroom works because its spot is where the player stands. To bring a boat
+   "somewhere", stand there and recall it.
 7. **Store** — near the marina with one of your boats nearby (or in it):
    delete the entity, keep the record as *stored*.
 8. **Sell** — sell a stored boat for 45% of what it cost; confirmation flow.
