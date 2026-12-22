@@ -1650,8 +1650,8 @@ end
 local function tryFinish(index, finishIdx)
     local b = fleet[index]
     if not b then return end
-    if paintJob then
-        hint("Brian is still verifying a respray - one paint job at a time.", 4)
+    if paintJob or finishJob then
+        hint("Brian is still verifying a paint job - one at a time.", 4)
         return
     end
     local c = catalogFor(b.model)
