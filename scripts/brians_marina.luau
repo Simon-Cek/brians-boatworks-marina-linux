@@ -1,12 +1,15 @@
--- Brian's Boatworks & Marina - Linux remake, v0.1.0 (M1 skeleton)
+-- Brian's Boatworks & Marina - Linux remake, v0.2.0 (M2: catalog + buying + fleet)
 -- The original mod (c) 2026 sjackp is Windows-only (DLL + ViceHook + NMVI UI); this is an
 -- independent Linux implementation for PengVIn + VISE. The boat catalog, prices, 45% resale
 -- rate and fleet-of-5 economy are inspired by the original; see PLAN.md for the roadmap.
 --
--- M1 (this build): map blip at the marina, interaction prompt at the hoist, placeholder menu.
--- M2: boat catalog + buying + fleet persisted in your save.  M3: recall/store.  M4: selling.
+-- M1 (done): map blip at the marina, interaction prompt at the hoist, menu.
+-- M2 (this build): the 28-boat catalog, buying with cash, fleet of up to 5, persisted in
+--   the player's save (vise.gameui.save_get/save_set - never the save files directly).
+-- M3: recall/store (spawning).  M4: selling at 45%.
 
-local VERSION = "0.1.0-m1"
+local VERSION = "0.2.0-m2"
+local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
 
@@ -15,6 +18,42 @@ local okUI, GameUI = pcall(require, "game_ui")
 local MARINA_X, MARINA_Y, MARINA_Z = -2545.92, -5793.084, 2.2545
 local PROMPT_RANGE = 35.0      -- meters from the hoist at which the prompt appears
 local DOCK_SPRITE = 0x7d52716d -- BLIP_LOCATION_DOCK, the original's marina blip sprite
+
+local MAX_FLEET = 5            -- the original's maxVessels
+local PAGE_SIZE = 10           -- boats per catalog page (menu holds 12 rows: + prev + next)
+local SAVE_NAME = "Brian's Marina Fleet"
+
+-- The 28 standard boats from the original's catalog (model hash, name, price), cheapest first.
+local CATALOG = {
+    { model = "0x590417B30B283C70", name = "Kayak", price = 750 },
+    { model = "0x56A1339AB42CC155", name = "Azure", price = 7500 },
+    { model = "0x22E9AE3CD4DC5EFF", name = "Hydroblast", price = 10000 },
+    { model = "0x5C11A6E01395A464", name = "Sedna", price = 12500 },
+    { model = "0xAF87F68524660D3C", name = "L20S", price = 12500 },
+    { model = "0xC82C4ABAAC7897A2", name = "S23 CCS", price = 15000 },
+    { model = "0x10880FEC5B245C35", name = "Airboat 09", price = 20000 },
+    { model = "0x743D62FABE07D567", name = "Hemming", price = 22500 },
+    { model = "0xCA0D7CD291657C2A", name = "Como", price = 25000 },
+    { model = "0x4788466D317AC90C", name = "L35P", price = 27500 },
+    { model = "0xFA7E8F53297907DC", name = "Tao", price = 30000 },
+    { model = "0x32C29D59D28ACF7A", name = "Nepa", price = 35000 },
+    { model = "0x1894B0C683E7E218", name = "Squalo", price = 40000 },
+    { model = "0x9B5FFA9D722EF2D7", name = "Rhode", price = 45000 },
+    { model = "0x1D607A69053F1E1D", name = "Sea Enchantress", price = 45000 },
+    { model = "0x14B868D41CBF2B96", name = "Fortune", price = 50000 },
+    { model = "0xEB823EA1DAEE0460", name = "Cretacean", price = 65000 },
+    { model = "0xBACEFD457E065833", name = "Marquis", price = 65000 },
+    { model = "0x786497C08FD081F8", name = "Pontoon", price = 75000 },
+    { model = "0xEED924E131E0F119", name = "Speeder 700 GT", price = 85000 },
+    { model = "0xE8C66FF6F335D9C2", name = "Clarion", price = 95000 },
+    { model = "0x59428F74A4FF74E6", name = "Shasa", price = 95000 },
+    { model = "0xC5BD523449A93C6F", name = "Flatdeck", price = 100000 },
+    { model = "0x0AF5430C4343839E", name = "Blade 500", price = 150000 },
+    { model = "0x132AA45AE110FEDB", name = "Torlan", price = 175000 },
+    { model = "0x7929BE798B1D0469", name = "CB69", price = 350000 },
+    { model = "0x253F459366E7DC59", name = "Dibnah", price = 600000 },
+    { model = "0x13BE53D008CE965F", name = "Yakuruna", price = 750000 },
+}
 
 local queue = {}
 local function say(s) table.insert(queue, "brians-marina: " .. s) end
@@ -30,6 +69,16 @@ local function myPos()
     local ok, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
     if ok and x then return x, y, z end
     return nil
+end
+local function hint(text, secs)
+    if okUI then GameUI.hint("BRIAN'S BOATWORKS", text, secs or 4) end
+end
+local function moneyText(n)
+    if type(n) ~= "number" then return "$???" end
+    local s = string.format("%d", math.floor(n))
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+    if out:sub(1, 1) == "," then out = out:sub(2) end
+    return "$" .. out
 end
 
 -- ---------- map blip ----------
@@ -49,29 +98,195 @@ local function makeBlip()
     say("map blip: " .. tostring(id) .. (err and (" (" .. tostring(err) .. ")") or ""))
 end
 
--- ---------- marina menu ----------
-local function openMenu()
+-- ---------- money ----------
+local function getMoney()
+    local ped = me()
+    if not ped then return nil end
+    local m, err = call("PED::GET_PED_MONEY", "h->i64", ped)
+    if err then say("money: read failed: " .. tostring(err)) end
+    return m
+end
+local function setMoney(amount)
+    local ped = me()
+    if not ped then return false end
+    local _, err = call("PED::SET_PED_MONEY", "h,i64->", ped, amount)
+    if err then
+        say("money: set failed: " .. tostring(err))
+        return false
+    end
+    local after = call("PED::GET_PED_MONEY", "h->i64", ped)
+    say(string.format("money: set to %d, readback %s", amount, tostring(after)))
+    return true
+end
+
+-- ---------- fleet store (in the player's save, Jason's House pattern) ----------
+local seenGen, fleet = -1, {} -- fleet[i] = { model = "0x..", price = n, state = "s"|"a" }
+local function encodeFleet()
+    local lines = { "v1|" .. #fleet }
+    for _, b in ipairs(fleet) do
+        table.insert(lines, b.model .. "|" .. b.price .. "|" .. b.state)
+    end
+    return table.concat(lines, "\n")
+end
+local function decodeFleet(s)
+    local t, first = {}, true
+    for line in string.gmatch(s or "", "[^\n]+") do
+        if first then
+            first = false
+            if not string.match(line, "^v1|") then return nil end -- unknown version: leave it alone
+        else
+            local model, price, state = string.match(line, "^(0x%x+)|(%d+)|([sa])$")
+            if model then
+                table.insert(t, { model = model, price = tonumber(price), state = state })
+            end
+        end
+    end
+    return t
+end
+local function readSave()
+    local ok, gen, payload = pcall(vise.gameui.save_get, SAVE_NAME)
+    if not ok or type(gen) ~= "number" then return end
+    if gen == seenGen then return end
+    seenGen = gen
+    local f = decodeFleet(payload)
+    if f then
+        fleet = f
+        say(string.format("fleet: %d boat(s) loaded from the save (gen %d)", #fleet, gen))
+    elseif payload ~= nil and payload ~= "" then
+        say("fleet: unrecognized save data, starting empty (your data was left untouched)")
+    end
+end
+local function saveFleet()
+    local ok, setOk, why = pcall(vise.gameui.save_set, SAVE_NAME, seenGen, encodeFleet())
+    say("fleet: save_set " .. tostring(ok and setOk) ..
+        (why and (" (" .. tostring(why) .. ")") or ""))
+    return ok and setOk
+end
+local function catalogFor(model)
+    for _, c in ipairs(CATALOG) do
+        if c.model == model then return c end
+    end
+end
+
+-- ---------- menus ----------
+local function tryBuy(boat)
+    if #fleet >= MAX_FLEET then
+        hint("Your fleet is full (" .. MAX_FLEET .. "/" .. MAX_FLEET .. ").", 4)
+        return
+    end
+    local cash = getMoney()
+    if not cash then
+        hint("Brian could not check your account.", 4)
+        return
+    end
+    if cash < boat.price then
+        hint(string.format("The %s costs %s. You have %s.", boat.name,
+            moneyText(boat.price), moneyText(cash)), 5)
+        return
+    end
+    if not setMoney(cash - boat.price) then
+        hint("Brian could not charge your account.", 4)
+        return
+    end
+    table.insert(fleet, { model = boat.model, price = boat.price, state = "s" })
+    if not saveFleet() then
+        table.remove(fleet)  -- undo the record...
+        setMoney(cash)       -- ...and refund what Brian charged
+        hint("Brian charged you but could not keep the record - refunded.", 6)
+        return
+    end
+    say(string.format("bought the %s for %d (cash %s -> %s)",
+        boat.name, boat.price, moneyText(cash), moneyText(cash - boat.price)))
+    hint(string.format("Bought the %s for %s. It is stored at the marina - recalling it arrives in M3.",
+        boat.name, moneyText(boat.price)), 6)
+end
+
+local function openBuyMenu(page)
+    page = page or 1
+    local rows = {}
+    local first = (page - 1) * PAGE_SIZE + 1
+    local last = math.min(first + PAGE_SIZE - 1, #CATALOG)
+    for i = first, last do
+        local b = CATALOG[i]
+        table.insert(rows, string.format("%s - %s", b.name, moneyText(b.price)))
+    end
+    table.insert(rows, { text = "Previous page", enabled = page > 1 })
+    table.insert(rows, { text = "Next page", enabled = last < #CATALOG })
+    local boatRows = last - first + 1 -- the nav rows sit right after the boat rows, whatever their count
+    local ok, err = GameUI.menu(rows, {
+        on_select = function(index: number)
+            if index <= boatRows then
+                local boat = CATALOG[first + index - 1]
+                local confirm = {
+                    string.format("Buy the %s for %s", boat.name, moneyText(boat.price)),
+                    "Back",
+                }
+                GameUI.menu(confirm, {
+                    on_select = function(choice: number)
+                        if choice == 1 then tryBuy(boat) else openBuyMenu(page) end
+                    end,
+                })
+            elseif index == boatRows + 1 and page > 1 then
+                openBuyMenu(page - 1)
+            elseif index == boatRows + 2 and last < #CATALOG then
+                openBuyMenu(page + 1)
+            end
+        end,
+    })
+    if not ok then say("buy menu: " .. tostring(err)) end
+end
+
+local function openFleetMenu()
+    local rows = {}
+    for i, b in ipairs(fleet) do
+        local c = catalogFor(b.model)
+        local name = c and c.name or ("Boat " .. i)
+        local state = if b.state == "a" then "out on the water" else "stored"
+        table.insert(rows, string.format("%s - %s - %s", name, moneyText(b.price), state))
+    end
+    if #rows == 0 then
+        table.insert(rows, "No boats yet - buy one from Brian!")
+    end
+    local ok, err = GameUI.menu(rows, {
+        on_select = function(index: number)
+            local b = fleet[index]
+            if b then
+                local c = catalogFor(b.model)
+                hint(string.format("The %s is waiting at the marina. Recalling it arrives in M3.",
+                    c and c.name or "boat"), 4)
+            else
+                hint("Brian takes good care of empty docks. See you at the buy menu!", 4)
+            end
+        end,
+    })
+    if not ok then say("fleet menu: " .. tostring(err)) end
+end
+
+local function openRoot()
     say("menu: opened at the hoist")
     if not okUI then
         vise.log("brians-marina: the menu needs game_ui.luau from VISE's scripts/lib")
         return
     end
     local rows = {
-        "Buy a boat    (M2, soon)",
-        "My fleet      (M2, soon)",
+        "Buy a boat",
+        string.format("My fleet (%d/%d)", #fleet, MAX_FLEET),
         "Recall a boat (M3, soon)",
-        "Store a boat  (M3, soon)",
-        "Sell a boat   (M4, soon)",
+        "Store a boat (M3, soon)",
+        "Sell a boat (M4, soon)",
         "About",
     }
     local ok, err = GameUI.menu(rows, {
         on_select = function(index: number)
-            if index == #rows then
-                GameUI.hint("BRIAN'S BOATWORKS",
-                    "Linux remake v" .. VERSION ..
-                    ". Catalog, fleet, recall and sale arrive in M2-M4. Original mod (c) sjackp.", 8)
+            if index == 1 then
+                openBuyMenu(1)
+            elseif index == 2 then
+                openFleetMenu()
+            elseif index == 6 then
+                hint("Linux remake v" .. VERSION .. ". Catalog and buying are in; recall, store and " ..
+                    "the sale arrive in M3-M4. Original mod (c) sjackp.", 8)
             else
-                GameUI.hint("BRIAN'S BOATWORKS", rows[index] .. " is not in this milestone yet.", 4)
+                hint(rows[index] .. " is not in this milestone yet.", 4)
             end
         end,
     })
@@ -85,7 +300,8 @@ local function dropPrompt()
     prompt = nil
 end
 
-say("v" .. VERSION .. " loaded (M1 skeleton). GameUI " ..
+local toldCash = false
+say("v" .. VERSION .. " loaded (M2: catalog + buying + fleet). GameUI " ..
     (okUI and "found" or "NOT found (blip/menu need scripts/lib/game_ui.luau)"))
 
 vise.on_tick(function(_dt: number)
@@ -94,8 +310,15 @@ vise.on_tick(function(_dt: number)
         if not line then break end
         vise.log(line)
     end
+    if not ENABLED then return end
     if okUI then GameUI.update() end
     if not blipDone then makeBlip() end
+    readSave()
+    if not toldCash and seenGen ~= -1 then
+        toldCash = true
+        local cash = getMoney()
+        if cash then say("cash on hand: " .. moneyText(cash)) end
+    end
 
     local x, y = myPos()
     if not x then return end
@@ -103,7 +326,7 @@ vise.on_tick(function(_dt: number)
     if dx * dx + dy * dy <= PROMPT_RANGE * PROMPT_RANGE then
         if not prompt and okUI then
             local h, err = GameUI.prompt_at(MARINA_X, MARINA_Y, MARINA_Z + 1.0,
-                "Brian's Boatworks", openMenu)
+                "Brian's Boatworks", openRoot)
             if h then prompt = h else say("prompt: " .. tostring(err)) end
         end
     else
