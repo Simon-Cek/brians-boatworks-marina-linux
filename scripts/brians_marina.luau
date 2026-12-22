@@ -87,6 +87,9 @@
 --   that is out gets a map blip pinned to her hull (the dock sprite, named after her) that follows
 --   her and dies with her when she is stored; (3) only one boat is out at a time - recalling a new
 --   one puts the current one away first (refused if the player is still aboard her).
+-- 0.3.1: the boat blip is a coords blip the tick walks to the hull - this build's
+--   MAP::BLIP_ADD_FOR_ENTITY returns no blip (2026-12-22 field test), while the coords
+--   path the marina's own blip uses works; SET_BLIP_COORDS moves it (world_nav's pattern).
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -97,7 +100,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.0"
+local VERSION = "0.3.1"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -554,14 +557,18 @@ local function hullTag(h)
 end
 
 -- ---------- boat blip (the icon that marks the one boat out on the water) ----------
--- A recalled boat gets a blip pinned to her hull, so the player can always find her on the map.
--- The blip rides the entity (MAP::BLIP_ADD_FOR_ENTITY), so it follows her wherever she goes and
--- dies with her when she is stored. BOAT_SPRITE reuses the marina's nautical dock icon - the one
--- water sprite verified working on this build - with the boat's name as its label; swap it here if
--- a boat-specific icon is ever identified.
+-- A recalled boat gets a blip on the map, so the player can always find her. The 2026-12-22 field
+-- test proved MAP::BLIP_ADD_FOR_ENTITY returns no blip on this build, so the blip is a coords blip
+-- (the path the marina's own dock blip uses) that the tick walks to her hull with
+-- MAP::SET_BLIP_COORDS - the same move-blip call VISE's world_nav library uses. It dies with her
+-- when she is stored, destroyed, or replaced. BOAT_SPRITE reuses the marina's nautical dock icon -
+-- the one water sprite verified working on this build - with the boat's name as its label; swap it
+-- here if a boat-specific icon is ever identified.
 local BOAT_SPRITE = 0x7d52716d
-local activeBlipId = nil  -- the map blip id tracking the boat that is out
-local activeBlipRec = nil -- the fleet record that blip belongs to
+local activeBlipId = nil   -- the map blip id tracking the boat that is out
+local activeBlipRec = nil  -- the fleet record that blip belongs to
+local blipMoveT = 0.0      -- tick accumulator for the follow step
+local blipMoveFailed = false -- a failed move is logged once; repeats stay quiet
 
 -- Drops the out-boat's blip. `rec` limits the drop to that boat's blip; nil drops whatever is
 -- tracked. Only one boat is out at a time, so there is at most one blip to drop.
@@ -576,19 +583,51 @@ local function clearActiveBlip(rec)
     activeBlipRec = nil
 end
 
--- Pins a blip to the out boat's hull. Replaces any existing boat blip first - one boat out at a
--- time means one blip on the map, never a pile of them.
+-- Tags the out boat on the map with a blip at her current position. Replaces any existing boat blip
+-- first - one boat out at a time means one blip on the map, never a pile of them.
 local function makeActiveBlip(rec, name)
     if not okUI then return end
     clearActiveBlip()
     if rec == nil or rec.veh == nil or not entityExists(rec.veh) then return end
-    local id, err = GameUI.blip({ entity = rec.veh, sprite = BOAT_SPRITE, text = name })
+    local okc, hx, hy, hz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", rec.veh, true)
+    if not okc or hx == nil then
+        say("boat blip: could not read the " .. tostring(name) .. "'s position - no tag")
+        return
+    end
+    local id, err = GameUI.map.blip({ x = hx, y = hy, z = hz }, { sprite = BOAT_SPRITE, text = name })
     if id then
         activeBlipId = id
         activeBlipRec = rec
-        say("boat blip: the " .. tostring(name) .. " is tagged on the map (id " .. tostring(id) .. ")")
+        blipMoveFailed = false
+        say(string.format("boat blip: the %s is tagged on the map at (%.1f, %.1f, %.1f), id %s",
+            tostring(name), hx, hy, hz, tostring(id)))
     else
         say("boat blip: could not tag the " .. tostring(name) .. ": " .. tostring(err))
+    end
+end
+
+-- Walks the boat blip to the out boat's hull every ~0.25 s, so the icon follows her on the water.
+-- A hull that vanished mid-tick loses its blip here too (reconcileFleet is the authoritative path;
+-- this just keeps the map honest between reconciles).
+local function tickActiveBlip(dt)
+    if activeBlipId == nil then return end
+    blipMoveT += dt
+    if blipMoveT < 0.25 then return end
+    blipMoveT = 0.0
+    local rec = activeBlipRec
+    if rec == nil or rec.veh == nil or not entityExists(rec.veh) then
+        clearActiveBlip(rec)
+        return
+    end
+    local okc, hx, hy, hz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", rec.veh, true)
+    if not okc or hx == nil then return end
+    local moved, err = call("MAP::SET_BLIP_COORDS", "i32,v3->b", activeBlipId, hx, hy, hz)
+    local bad = (err ~= nil) or (moved ~= true)
+    if bad and not blipMoveFailed then
+        blipMoveFailed = true
+        say("boat blip: could not move the tag: " .. tostring(err or "the game refused"))
+    elseif not bad then
+        blipMoveFailed = false
     end
 end
 
@@ -2019,6 +2058,7 @@ vise.on_tick(function(_dt: number)
     tickPaint(_dt)
     tickFinishJob(_dt)
     tickDelete(_dt)
+    tickActiveBlip(_dt)
     tickScan()
     -- Every ~2 s, return any boat whose hull is gone (destroyed while out) to storage.
     reconcileT += _dt
