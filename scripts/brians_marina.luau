@@ -8,7 +8,7 @@
 --   the player's save (vise.gameui.save_get/save_set - never the save files directly).
 -- M3: recall/store (spawning).  M4: selling at 45%.
 
-local VERSION = "0.2.0-m2"
+local VERSION = "0.2.0-m2-dbg1"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -143,9 +143,18 @@ local function decodeFleet(s)
     end
     return t
 end
+local saveTried = false
 local function readSave()
-    local ok, gen, payload = pcall(vise.gameui.save_get, SAVE_NAME)
-    if not ok or type(gen) ~= "number" then return end
+    local ok, a, b, c = pcall(vise.gameui.save_get, SAVE_NAME)
+    if not saveTried then
+        saveTried = true
+        say(string.format("save: save_get -> ok=%s a=%s b=%s c=%s",
+            tostring(ok), tostring(a), tostring(b), tostring(c)))
+    end
+    -- save_get returns (generation, payload), (generation, nil, "not_read"),
+    -- or (false, why); only a numeric generation means anything.
+    if not ok or type(a) ~= "number" then return end
+    local gen, payload = a, b
     if gen == seenGen then return end
     seenGen = gen
     local f = decodeFleet(payload)
@@ -295,8 +304,12 @@ end
 
 -- ---------- prompt + tick ----------
 local prompt = nil
+local dbgT = 0.0
 local function dropPrompt()
-    if prompt then pcall(function() prompt:remove() end) end
+    if prompt then
+        pcall(function() prompt:remove() end)
+        say("prompt: removed (left the area)")
+    end
     prompt = nil
 end
 
@@ -323,11 +336,24 @@ vise.on_tick(function(_dt: number)
     local x, y = myPos()
     if not x then return end
     local dx, dy = x - MARINA_X, y - MARINA_Y
-    if dx * dx + dy * dy <= PROMPT_RANGE * PROMPT_RANGE then
+    local dist = math.sqrt(dx * dx + dy * dy)
+    -- dbg1: position/prompt state every 2 s, so a missing prompt is diagnosable from the log
+    dbgT += _dt
+    if dbgT >= 2.0 then
+        dbgT = 0.0
+        say(string.format("dbg: pos=(%.1f, %.1f) dist_to_hoist=%.1fm prompt=%s blip=%s",
+            x, y, dist, tostring(prompt ~= nil), tostring(blipDone)))
+    end
+    if dist <= PROMPT_RANGE then
         if not prompt and okUI then
             local h, err = GameUI.prompt_at(MARINA_X, MARINA_Y, MARINA_Z + 1.0,
                 "Brian's Boatworks", openRoot)
-            if h then prompt = h else say("prompt: " .. tostring(err)) end
+            if h then
+                prompt = h
+                say("prompt: shown at the hoist")
+            else
+                say("prompt: " .. tostring(err))
+            end
         end
     else
         dropPrompt()
