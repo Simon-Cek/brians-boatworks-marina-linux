@@ -221,6 +221,18 @@ the out hull's live hull/engine/tank numbers, then **Repair** and **Refuel** as 
 the boat name and the "free" suffix stay out of the option labels. The two actions remain
 separate functions, so a price can still go on either later on its own.
 
+**v0.3.6 — priced services (built 2026-12-22, pending field test):** repair & refuel now cost
+money, anchored to the game's own economy. **Refuel** = gallons short × $4.29/gal (the Key Lento
+regular pump price — Rockstar says prices do not fluctuate; diesel $5.22; ~$4.45 Vice City /
+~$3.40 elsewhere player-reported, unverified), the gallons coming from
+`_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL` (capacity + level summed over her tanks; marshalling
+`"h,buf,buf->"` mirrors the ground-Z probe and needs one field verification — until then a flat
+`FULL_TANK_FEE` stands in, and the probe's raw numbers are logged so gal-vs-litres can be
+settled via `CAPACITY_IS_LITERS`). **Repair** = the worse of body/engine shortfall × purchase
+price × `REPAIR_RATE` (10%). Both confirm with their price, charge via `spend()`, and refund if
+the work does not take. A telemetry logger (tank/body/engine + walked distance every 10 s while
+out) feeds vise.log so both prices can be tuned from real play instead of guesswork.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -268,11 +280,12 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4/v0.3.5 (built 2026-12-22, pending field test):** repair & refuel services under one
-**Active boat** root item (v0.3.5 moved them there at the player's request): the section shows
-the out hull's live numbers, then clean **Repair** / **Refuel** options — free for now, and the
-two actions stay separate functions so a price can go on either later.
+**v0.3.4–v0.3.6 (built 2026-12-22, pending field test):** repair & refuel services under one
+**Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
+against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
+at 10% of hull value per damage point — with price confirmations, refunds on failed work, and a
+telemetry logger to tune both from real play.
 
 Next candidates (the user's
-call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops,
-pricing for the repair/refuel services.
+call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
+Service pricing shipped in v0.3.6; tune its constants from the telemetry log.

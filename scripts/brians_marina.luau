@@ -109,6 +109,16 @@
 --   it shows the out hull's live hull/engine/tank numbers, then Repair and Refuel as clean
 --   options - the boat name and the "free" suffix stay out of the option labels. The two
 --   actions remain separate functions, so either can still grow a price later on its own.
+-- 0.3.6: priced services (2026-12-22): repair and refuel now cost money, anchored to the
+--   game's own economy. Refuel charges the Key Lento pump price ($4.29/gal regular - GTA VI
+--   prices do not fluctuate, per Rockstar) per gallon she is short, the gallons coming from
+--   _GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL (capacity + level summed over her tanks); until
+--   that probe is field-verified a flat full-tank fee stands in, and the probe's raw numbers
+--   are logged so the unit (gal vs litres) can be settled. Repair charges REPAIR_RATE (10%)
+--   of the hull's purchase price per point of damage (the worse of body/engine shortfall),
+--   with a refund if the work does not take. Each service confirms with its price first, and
+--   a telemetry logger (tank/body/engine + distance every 10 s while out) feeds vise.log so
+--   the prices can be tuned from real play.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -119,7 +129,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.5"
+local VERSION = "0.3.6"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -144,6 +154,28 @@ local RESALE_PERCENT = 45
 local function resaleOf(price)
     return math.floor(price * RESALE_PERCENT / 100)
 end
+
+-- Service prices (2026-12-22). GTA VI's fuel economy: pumps charge per gallon and Rockstar
+-- says prices do not fluctuate - $4.29/gal regular in the Key Lento starting area (the KY_41
+-- marina's region), $5.22 diesel; player-reported ~$4.45 Vice City / ~$3.40 elsewhere
+-- (unverified). Brian charges the Key Lento regular price per gallon of what she is short.
+local FUEL_PRICE_PER_GALLON = 4.29
+local FUEL_LITERS_PER_GALLON = 3.78541
+-- The capacity probe (VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL) reports its numbers in
+-- an unconfirmed unit: flip this to true if the logged capacity reads like litres (a 50-gal
+-- tank would log ~190). The "refuel probe:" log line shows the raw numbers to judge by.
+local CAPACITY_IS_LITERS = false
+-- A 100%-damaged hull costs this share of its purchase price to mend (damage = the worse of
+-- the body/engine shortfall). Tunable from the telemetry log below.
+local REPAIR_RATE = 0.10
+-- Used only while the capacity probe fails: a flat fill-up fee for a full tank, any boat.
+local FULL_TANK_FEE = 250
+-- Telemetry logger: while a boat is out, log her tank %, body/engine % and the distance she
+-- has covered every TELEMETRY_EVERY seconds, so the real fuel burn and the damage a crash
+-- does can be read out of vise.log and the two prices above tuned from play. Switch off once
+-- the prices feel right.
+local LOG_TELEMETRY = true
+local TELEMETRY_EVERY = 10.0
 
 -- The recall spawn spot: the water spot the player marked - their character's last position
 -- before they closed the game, read back from this mod's own position log (vise.log). The
@@ -2075,11 +2107,11 @@ local function openRoot()
     end)
 end
 
--- ---------- services: repair & refuel (under one Active boat section, free for now) ----------
+-- ---------- services: repair & refuel (under one Active boat section, priced) ----------
 -- Both aim at the one hull that is out on the water. This build reports vehicle health as
 -- normalized [0.0..1.0] floats (VISE's own vehicle_helpers.luau reads them this way). Each
--- action keeps its own function on purpose: a price can go on either one later (the tryBuy
--- spend/rollback pattern) without touching the other.
+-- action keeps its own function + confirmation: the price is shown before any money moves,
+-- and both charge through spend() with a refund if the work does not take (tryBuy's pattern).
 local function readHullHealth(veh)
     local body = call("VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
     local engine = call("VEHICLE::GET_VEHICLE_ENGINE_HEALTH", "h->f32", veh)
@@ -2101,50 +2133,190 @@ local function outBoatIndex()
     end
     return nil
 end
-
-local function tryRepair(index)
+-- The out hull behind a fleet index, or nil (with an honest toast) when she is gone.
+local function outBoatFor(index)
     local b = fleet[index]
-    if not b then return end
+    if not b then return nil end
     if b.state ~= "a" or not b.veh or not entityExists(b.veh) then
         notice("That hull is not out on the water anymore - recall her from My fleet first.", 5)
+        return nil
+    end
+    local c = catalogFor(b.model)
+    return b, b.veh, c and c.name or ("Boat " .. index)
+end
+-- Total fuel capacity + current level of a hull, summed over her tanks. The C++ SDK calls
+-- this native with two float out-params and no return value ("4 cells"), so the marshalling
+-- mirrors the proven ground-Z probe: two 4-byte buffers. Returns capacity, level, or nil +
+-- a reason; implausible numbers are rejected rather than priced.
+local function probeFuelCapacity(veh)
+    local capBuf = buffer.create(4)
+    local lvlBuf = buffer.create(4)
+    local ok, err = pcall(vise.native.call,
+        "VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL", "h,buf,buf->", veh, capBuf, lvlBuf)
+    if not ok then return nil, tostring(err) end
+    local capacity = buffer.readf32(capBuf, 0)
+    local level = buffer.readf32(lvlBuf, 0)
+    if type(capacity) ~= "number" or type(level) ~= "number" then
+        return nil, "non-numeric (" .. tostring(capacity) .. ", " .. tostring(level) .. ")"
+    end
+    if not (capacity > 0.0) or capacity > 100000.0 or level < 0.0 or level > capacity + 0.5 then
+        return nil, string.format("implausible (capacity=%s level=%s)", tostring(capacity), tostring(level))
+    end
+    return capacity, level
+end
+local function capacityToGallons(units)
+    if CAPACITY_IS_LITERS then return units / FUEL_LITERS_PER_GALLON end
+    return units
+end
+-- What a fill-up costs right now: the gallons she is short × the Key Lento pump price.
+-- Returns price, detail text, and the probe's raw numbers for the log; falls back to the
+-- flat full-tank fee while the probe cannot be trusted.
+local function refuelQuote(veh, tankHealth)
+    local cap, lvl, err = probeFuelCapacity(veh)
+    if cap then
+        local gallons = capacityToGallons(cap - lvl)
+        if gallons < 0.0 then gallons = 0.0 end
+        return math.floor(gallons * FUEL_PRICE_PER_GALLON + 0.5),
+            string.format("%.1f gal at $%.2f/gal", gallons, FUEL_PRICE_PER_GALLON), cap, lvl, nil
+    end
+    return math.floor((1.0 - (tankHealth or 0.0)) * FULL_TANK_FEE + 0.5),
+        "flat full-tank fee", nil, nil, tostring(err)
+end
+-- Repair price: the worse of body/engine shortfall × purchase price × REPAIR_RATE.
+local function repairQuote(b, body, engine)
+    local damage = math.max(1.0 - (body or 1.0), 1.0 - (engine or 1.0))
+    return damage, math.floor(damage * (b.price or 0) * REPAIR_RATE + 0.5)
+end
+
+local function tryRepair(index)
+    local b, veh, name = outBoatFor(index)
+    if not b then return end
+    local body0, engine0 = readHullHealth(veh)
+    local damage0, price = repairQuote(b, body0, engine0)
+    if damage0 < 0.005 then
+        notice(string.format("The %s is already in top shape - nothing to mend.", name), 4)
         return
     end
-    local veh = b.veh
-    local c = catalogFor(b.model)
-    local name = c and c.name or ("Boat " .. index)
-    -- Free for now; a price would be charged here like tryBuy does, before the work.
-    local body0, engine0 = readHullHealth(veh)
+    local cash = getMoney()
+    if not cash then
+        notice("Brian could not check your account.", 4)
+        return
+    end
+    if cash < price then
+        notice(string.format("The repair costs %s. You have %s.", moneyText(price), moneyText(cash)), 5)
+        return
+    end
+    if not spend(price) then
+        notice("Brian could not charge your account.", 4)
+        return
+    end
     call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
     call("VEHICLE::SET_VEHICLE_BODY_HEALTH", "h,f32->", veh, 1.0)
     call("VEHICLE::SET_VEHICLE_ENGINE_HEALTH", "h,f32->", veh, 1.0)
     local body1, engine1 = readHullHealth(veh)
     local running = call("VEHICLE::GET_IS_VEHICLE_ENGINE_RUNNING", "h->b", veh)
-    say(string.format("repair: the %s (hull %s) body %s -> %s, engine %s -> %s, engine_running now %s",
+    local damage1 = math.max(1.0 - (body1 or 1.0), 1.0 - (engine1 or 1.0))
+    say(string.format(
+        "repair: the %s (hull %s) body %s -> %s, engine %s -> %s, damage %s -> %s, charged %d, engine_running now %s",
         name, hullTag(veh), hullPct(body0), hullPct(body1), hullPct(engine0), hullPct(engine1),
-        tostring(running)))
-    notice(string.format("Brian has the %s shipshape - hull %s, engine %s.", name,
-        hullPct(body1), hullPct(engine1)), 5)
+        hullPct(damage0), hullPct(damage1), price, tostring(running)))
+    if damage1 > damage0 - 0.01 then
+        -- the work did not take: the player keeps their money
+        credit(price)
+        say(string.format("repair: the %s did not mend - refund of %d issued", name, price))
+        notice("Brian's tools slipped - she did not mend, and you were not charged.", 6)
+    else
+        notice(string.format("The %s is mended - hull %s, engine %s. Brian charged %s.",
+            name, hullPct(body1), hullPct(engine1), moneyText(price)), 6)
+    end
     openActiveBoatMenu() -- show her fresh numbers
 end
 
-local function tryRefuel(index)
-    local b = fleet[index]
+local function openRepairConfirm(index)
+    local b, veh, name = outBoatFor(index)
     if not b then return end
-    if b.state ~= "a" or not b.veh or not entityExists(b.veh) then
-        notice("That hull is not out on the water anymore - recall her from My fleet first.", 5)
+    local body, engine = readHullHealth(veh)
+    local damage, price = repairQuote(b, body, engine)
+    if damage < 0.005 then
+        notice(string.format("The %s is already in top shape - nothing to mend.", name), 4)
         return
     end
-    local veh = b.veh
-    local c = catalogFor(b.model)
-    local name = c and c.name or ("Boat " .. index)
-    -- Free for now; a price would be charged here like tryBuy does, before the work.
-    local petrol0 = select(3, readHullHealth(veh))
+    openList({
+        { text = string.format("Repair the %s for %s?", name, moneyText(price)) },
+        { text = "Back" },
+    }, function(choice: number)
+        if choice == 1 then tryRepair(index) else openActiveBoatMenu() end
+    end)
+end
+
+local function tryRefuel(index)
+    local b, veh, name = outBoatFor(index)
+    if not b then return end
+    local _, _, petrol0 = readHullHealth(veh)
+    if (petrol0 or 0.0) > 0.995 then
+        notice(string.format("The %s is already full.", name), 4)
+        return
+    end
+    local price, detail, cap, lvl, probeErr = refuelQuote(veh, petrol0)
+    if price <= 0 then
+        notice(string.format("The %s is already full.", name), 4)
+        return
+    end
+    if cap then
+        say(string.format("refuel probe: the %s (hull %s) capacity=%s level=%s tank_health=%s - quoting %s (%s)",
+            name, hullTag(veh), tostring(cap), tostring(lvl), hullPct(petrol0), moneyText(price), detail))
+    else
+        say(string.format("refuel: the %s (hull %s) capacity probe failed (%s) - flat fee %s",
+            name, hullTag(veh), tostring(probeErr), moneyText(price)))
+    end
+    local cash = getMoney()
+    if not cash then
+        notice("Brian could not check your account.", 4)
+        return
+    end
+    if cash < price then
+        notice(string.format("A fill-up costs %s (%s). You have %s.",
+            moneyText(price), detail, moneyText(cash)), 5)
+        return
+    end
+    if not spend(price) then
+        notice("Brian could not charge your account.", 4)
+        return
+    end
     call("VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH", "h,f32->", veh, 1.0)
-    local petrol1 = select(3, readHullHealth(veh))
-    say(string.format("refuel: the %s (hull %s) tank %s -> %s",
-        name, hullTag(veh), hullPct(petrol0), hullPct(petrol1)))
-    notice(string.format("The %s is filled up - tank at %s.", name, hullPct(petrol1)), 5)
+    local _, _, petrol1 = readHullHealth(veh)
+    say(string.format("refuel: the %s (hull %s) tank %s -> %s, charged %d (%s)",
+        name, hullTag(veh), hullPct(petrol0), hullPct(petrol1), price, detail))
+    if not petrol1 or petrol1 <= (petrol0 or 0.0) then
+        credit(price)
+        say(string.format("refuel: the %s did not take - refund of %d issued", name, price))
+        notice("The pump slipped - she did not fill up, and you were not charged.", 6)
+    else
+        notice(string.format("The %s is filled up - %s. Brian charged %s.",
+            name, detail, moneyText(price)), 6)
+    end
     openActiveBoatMenu() -- show her fresh numbers
+end
+
+local function openRefuelConfirm(index)
+    local b, veh, name = outBoatFor(index)
+    if not b then return end
+    local _, _, petrol = readHullHealth(veh)
+    if (petrol or 0.0) > 0.995 then
+        notice(string.format("The %s is already full.", name), 4)
+        return
+    end
+    local price, detail = refuelQuote(veh, petrol)
+    if price <= 0 then
+        notice(string.format("The %s is already full.", name), 4)
+        return
+    end
+    openList({
+        { text = string.format("Refuel the %s - %s for %s?", name, detail, moneyText(price)) },
+        { text = "Back" },
+    }, function(choice: number)
+        if choice == 1 then tryRefuel(index) else openActiveBoatMenu() end
+    end)
 end
 
 -- One section for the hull that is out: her live numbers, then the two services as clean
@@ -2171,13 +2343,50 @@ openActiveBoatMenu = function()
         if sel == 1 then
             openActiveBoatMenu() -- re-read the live numbers
         elseif sel == 2 then
-            tryRepair(index)
+            openRepairConfirm(index)
         elseif sel == 3 then
-            tryRefuel(index)
+            openRefuelConfirm(index)
         else
             openRoot()
         end
     end)
+end
+
+-- ---------- telemetry logger (calibration data for the service prices) ----------
+-- While a boat is out, log her tank %, body/engine % and the distance she has covered every
+-- TELEMETRY_EVERY seconds. A few field sessions then give the real fuel burn and the damage
+-- a crash does, so FUEL_PRICE_PER_GALLON / REPAIR_RATE can be tuned from play. This build
+-- has no odometer native, so the distance is walked from position samples; a recall (a new
+-- hull tag) starts a fresh walk.
+local telemetry = nil -- { tag, dist, x, y, z, t }
+local function tickTelemetry(dt)
+    if not LOG_TELEMETRY then return end
+    local index = outBoatIndex()
+    if not index then
+        telemetry = nil
+        return
+    end
+    local b = fleet[index]
+    local veh = b.veh
+    local tag = hullTag(veh)
+    if not telemetry or telemetry.tag ~= tag then
+        telemetry = { tag = tag, dist = 0.0, x = nil, y = nil, z = nil, t = 0.0 }
+    end
+    telemetry.t += dt
+    if telemetry.t < TELEMETRY_EVERY then return end
+    telemetry.t = 0.0
+    local okc, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", veh, true)
+    if okc and x then
+        if telemetry.x then
+            local dx, dy, dz = x - telemetry.x, y - telemetry.y, z - telemetry.z
+            telemetry.dist += math.sqrt(dx * dx + dy * dy + dz * dz)
+        end
+        telemetry.x, telemetry.y, telemetry.z = x, y, z
+    end
+    local body, engine, petrol = readHullHealth(veh)
+    local c = catalogFor(b.model)
+    say(string.format("telemetry: the %s (hull %s) tank %s body %s engine %s dist %.0fm",
+        c and c.name or "boat", tag, hullPct(petrol), hullPct(body), hullPct(engine), telemetry.dist))
 end
 
 -- ---------- prompt + tick ----------
@@ -2217,6 +2426,7 @@ vise.on_tick(function(_dt: number)
     tickFinishJob(_dt)
     tickDelete(_dt)
     tickScan()
+    tickTelemetry(_dt)
     -- Every ~2 s, return any boat whose hull is gone (destroyed while out) to storage.
     reconcileT += _dt
     if reconcileT >= 2.0 then

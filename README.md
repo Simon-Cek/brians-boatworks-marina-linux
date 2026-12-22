@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.3.5 loaded ...`.
+`brians-marina: v0.3.6 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -68,7 +68,8 @@ See `pengvin/brians-marina/README.md` for the details.
      metallic, matte metallic — free, like the original's shop), or **Scan appearance** to
      log what a hull is currently wearing.
    - **Active boat** — the hull you have **out**: her live hull / engine / tank numbers, then
-     **Repair** (body + engine back to 100%) or **Refuel** (tank filled). Free for now.
+     **Repair** (damage-scaled — a share of her purchase price) or **Refuel** (per gallon, at
+     the game's own Key Lento pump price). Each confirms with its price before any money moves.
    - **About** — version and credits.
 3. A recalled hull lands afloat at your saved water spot; board it and drive/sail off.
 
@@ -103,11 +104,15 @@ can be recalled again.
   re-fit the colour the boat was wearing, verify both, and if the colour does not come back
   the original type items go back on and the record rolls back. Finishes are stored per boat
   and re-applied on recall.
-- **Repair & refuel** live under one **Active boat** menu item: the section shows the out hull's
-  live numbers, then **Repair** (body + engine health back to 100% via `SET_VEHICLE_FIXED` +
-  the two health setters — this build reports vehicle health as normalized 0.0–1.0 floats) and
-  **Refuel** (petrol tank filled). Both log before → after to `vise.log`. The two actions stay
-  separate functions, so either can grow a price later without touching the other.
+- **Repair & refuel** live under one **Active boat** menu item, and both charge money through
+  the wallet with a refund if the work does not take. **Repair** costs the worse of body/engine
+  shortfall × purchase price × `REPAIR_RATE`, then restores health via `SET_VEHICLE_FIXED` +
+  the two health setters (this build reports vehicle health as normalized 0.0–1.0 floats).
+  **Refuel** costs the gallons she is short × $4.29 — the game's own Key Lento pump price —
+  with the gallons coming from `_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL` (capacity + level
+  summed over her tanks; until that probe is field-verified a flat `FULL_TANK_FEE` stands in,
+  and its raw numbers are logged). A `LOG_TELEMETRY` logger writes tank/body/engine + distance
+  to `vise.log` every 10 s while a boat is out, so the prices can be tuned from real play.
 - **Store** verifies the hull is really gone: the game never deletes a *mission entity*
   (the same marking that keeps your boat from despawning), so a hull that survives the
   delete chain is hidden under the map — out of sight and collision — rather than left
@@ -128,6 +133,11 @@ can be recalled again.
 - `MAX_FLEET` (5), `PAGE_SIZE` (10), `RESALE_PERCENT` (45), `PROMPT_RANGE`, the marina
   coordinates, the boat-ramp prompt spot (`PROMPT_X/Y`), and the recall **water spot**
   (`RECALL_X/Y/Z` — where recalled hulls materialise).
+- Service prices: `FUEL_PRICE_PER_GALLON` ($4.29 — GTA VI's own Key Lento regular price;
+  Rockstar says pump prices do not fluctuate), `REPAIR_RATE` (share of the hull's purchase
+  price a 100%-damaged boat costs to mend), `FULL_TANK_FEE` (fill-up fallback while the
+  capacity probe is unverified), `CAPACITY_IS_LITERS` (unit switch for the probe), and the
+  `LOG_TELEMETRY` calibration logger (`TELEMETRY_EVERY` seconds).
 
 ## Known limits
 
