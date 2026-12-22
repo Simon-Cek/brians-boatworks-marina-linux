@@ -200,6 +200,12 @@ icon at all. v0.3.2 bakes a sailboat silhouette into a custom sprite + style of 
 mod's own (`GameUI.map.sprite` / `map.style`, the RGBA8-bytes path) and blips with
 it; a verified stock sprite is the fallback if the bridge refuses custom sprites.
 
+**v0.3.3 — out-boat blip removed (2026-12-22, at the player's request):** the boat tag
+blip is gone for now; the marina's sailboat blip stays. The game's own boat blip (the
+white icon that appears after driving) could not be lifted either — no blip native reads
+a sprite hash, and a blip handle is a 4-byte resource index, not a memory pointer. If a
+boat icon is wanted later, the player describes it and it gets baked like the sailboat.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
