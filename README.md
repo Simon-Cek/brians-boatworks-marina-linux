@@ -3,7 +3,7 @@
 A native Ubuntu/Linux remake of the boat-shop / marina mod for GTA VI, running on
 [PengVIn](https://github.com/PengVIn) (the Linux mod loader) +
 [VISE](https://github.com/letilav0/VISE), game build **1.0.2.1**. Buy a boat from
-Brian's catalog, keep a fleet of up to five, recall a hull to your side, store it back
+Brian's catalog, keep a fleet of up to five, recall a hull to the water, store it back
 at the marina, respray it in one of 61 colours or three finishes, and sell it for 45% of
 what it cost.
 
@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.2.6 loaded ...`.
+`brians-marina: v0.3.3 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -53,13 +53,16 @@ See `pengvin/brians-marina/README.md` for the details.
 
 ## Using it
 
-1. Go to **Brian's Boatworks & Marina** — the dock on the west coast. The map blip and the
+1. Go to **Brian's Boatworks & Marina** (KY_41) — the dock on the west coast. The map blip and the
    interaction prompt (E) are at the **boat ramp**, just south-west of the hoist.
 2. Press the prompt to open Brian's menu:
    - **Buy a boat** — browse the 28-boat catalog (paginated) and purchase with cash from
-     your wallet.
+     your wallet. The list only shows hulls you do **not** own yet — one of each model — so
+     a sold boat walks back onto it.
    - **My fleet** — your boats (up to 5). Recall one (she lands in the water at your
-     **saved spot**, see Known limits) or store it back at the marina.
+     **saved spot**, see Known limits) or store it back at the marina. Only **one boat is
+     out at a time** — recalling a new one puts the current one away first, and Brian refuses
+     if you are still aboard her.
    - **Sell a boat** — sell a *stored* boat for **45%** of what it cost.
    - **Respray** — **Paint a boat** in one of 61 colours or change its **finish** (gloss,
      metallic, matte metallic — free, like the original's shop), or **Scan appearance** to
@@ -104,13 +107,20 @@ can be recalled again.
   standing. The fleet record keeps the hull until it is proven gone or hidden.
 - **Persistence**: the fleet lives in `vise.storage` (the mod's own key-value store), not
   in your save. This mod **never touches your save files**.
+- **Map blip**: the marina gets a **sailboat icon the mod bakes itself** (this build ships no
+  boat/dock sprite — the original's dock hash drew a placeholder box), expanded into a custom
+  sprite + blip style with a verified stock sprite as the fallback.
+- **Notices**: outcomes arrive as the game's **compact toast notices** when the native bridge
+  (`vise.gameui`) is present, and go to `vise.log` only when it is not — nothing blocks the
+  screen.
 
 ## Settings (top of `scripts/brians_marina.luau`)
 
 - `ENABLED`: `false` switches the mod off.
 - `CATALOG`: the 28 boats (model hash, name, price).
-- `MAX_FLEET` (5), `RESALE_PERCENT` (45), `PROMPT_RANGE`, the marina coordinates, and the
-  recall **water spot** (`RECALL_X/Y/Z` — where recalled hulls materialise).
+- `MAX_FLEET` (5), `PAGE_SIZE` (10), `RESALE_PERCENT` (45), `PROMPT_RANGE`, the marina
+  coordinates, the boat-ramp prompt spot (`PROMPT_X/Y`), and the recall **water spot**
+  (`RECALL_X/Y/Z` — where recalled hulls materialise).
 
 ## Known limits
 
@@ -130,6 +140,9 @@ can be recalled again.
 - Respray covers **paint + finish** only. No livery/gear/interior shops, no phone app or dockmaster
   NPC (the original's NMVI UI has no Linux version); the scope is the core marina:
   buy / fleet / recall / store / respray / sell.
+- Only the **marina** is marked on the map; a recalled boat carries no blip of her own. This
+  build ships no boat blip sprite to borrow, and no native reads one back, so there is no
+  boat tag to show.
 
 No game files are included.
 

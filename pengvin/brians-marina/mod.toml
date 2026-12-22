@@ -1,7 +1,7 @@
 name = "Brian's Boatworks & Marina (Linux)"
 version = "0.1.0"
 author = "Simon-Cek"
-description = "Linux remake of sjackp's Brian's Boatworks & Marina: buy, store, recall and sell boats at the KY_41 marina. M1 skeleton: map blip, prompt and menu. Script side via VISE."
+description = "Linux remake of sjackp's Brian's Boatworks & Marina: buy, recall, store, sell and respray boats at the KY_41 marina. Fleet of 5, 61-colour paint and 3 finishes, one boat out at a time. Script side via VISE."
 library = "libbrians_marina.so"
 requires = ["vise"]
 enabled = true
