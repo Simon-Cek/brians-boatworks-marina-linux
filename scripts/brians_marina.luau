@@ -1,11 +1,15 @@
--- Brian's Boatworks & Marina - Linux remake, v0.2.1 (M2: catalog + buying + fleet)
+-- Brian's Boatworks & Marina - Linux remake, v0.3.0 (M3: recall/store)
 -- The original mod (c) 2026 sjackp is Windows-only (DLL + ViceHook + NMVI UI); this is an
 -- independent Linux implementation for PengVIn + VISE. The boat catalog, prices, 45% resale
 -- rate and fleet-of-5 economy are inspired by the original; see PLAN.md for the roadmap.
 --
 -- M1 (done): map blip at the marina, interaction prompt at the hoist, menu.
--- M2 (this build): the 28-boat catalog, buying with cash, fleet of up to 5.
--- M3: recall/store (spawning).  M4: selling at 45%.
+-- M2 (done): the 28-boat catalog, buying with cash, fleet of up to 5.
+-- M3 (this build): recall a stored boat (spawns it in the water by the marina) and store an
+--   active one again. Spawning follows leonida-patrol's proven VISE path: REQUEST_MODEL ->
+--   HAS_MODEL_LOADED -> VISE::_CREATE_VEHICLE (retry while it answers 0) -> find the hull by
+--   model near the spot -> mark it a mission entity so the game keeps it.
+-- M4: selling at 45%.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -16,7 +20,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.5-m2"
+local VERSION = "0.3.0-m3"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -34,6 +38,16 @@ local DOCK_SPRITE = 0x7d52716d -- BLIP_LOCATION_DOCK, the original's marina blip
 
 local MAX_FLEET = 5            -- the original's maxVessels
 local PAGE_SIZE = 10           -- boats per catalog page (menu holds 12 rows: + prev + next)
+
+-- Where a recalled boat lands: the water slip just west of the hoist (the dock is east of it,
+-- the open water runs west/north-west toward the original's berth at -2562.3, -5763.7, z 0).
+-- Tunable: if a recalled boat lands on the boards or adrift, adjust these four numbers.
+local RECALL_X, RECALL_Y, RECALL_Z = -2549.0, -5792.5, 1.0
+local RECALL_HEADING = 0.0     -- radians; 0 for now, the hull floats and is steered once aboard
+local MODEL_LOAD_TIMEOUT = 15.0  -- seconds to wait for the model before giving up
+local CREATE_TIMEOUT = 10.0      -- seconds the create call may keep answering "queue busy"
+local FIND_TIMEOUT = 10.0        -- seconds to wait for the hull to show up near the spot
+local FIND_RADIUS = 45.0         -- metres around the spot to look for the spawned hull
 
 -- The 28 standard boats from the original's catalog (model hash, name, price), cheapest first.
 local CATALOG = {
@@ -198,6 +212,206 @@ local function catalogFor(model)
     end
 end
 
+-- ---------- M3: entities, spawning, recall/store ----------
+-- VISE entity handles are 16-char hex strings. Natives taking "h" return/accept them; the
+-- buffer deletes ("buf->") zero the handle buffer when they succeed (leonida-patrol's chain).
+local function handleValid(h)
+    return type(h) == "string" and vise.native.handle_valid(h)
+end
+local function handleBuf(h)
+    local b = buffer.create(16)
+    buffer.writestring(b, 0, h)
+    return b
+end
+local function entityExists(h)
+    if not handleValid(h) then return false end
+    local ok, exists = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", h)
+    return ok and exists == true
+end
+local function inWater(h)
+    if not handleValid(h) then return nil end
+    local ok, w = pcall(vise.native.call, "ENTITY::IS_ENTITY_IN_WATER", "h->b", h)
+    if ok then return w end
+    return nil
+end
+-- Normalise a model hash to 16 upper-case hex digits so the catalog's "0x.." strings compare
+-- equal to whatever GET_ENTITY_MODEL hands back.
+local function normModel(h)
+    if type(h) ~= "string" then return nil end
+    local s = h:gsub("^0[xX]", ""):upper()
+    if #s == 0 or not s:match("^[0-9A-F]+$") then return nil end
+    while #s < 16 do s = "0" .. s end
+    return s
+end
+-- Closest hull of `model` within `radius` of a point. GET_CLOSEST_VEHICLE filters by model on
+-- the engine side; the model is re-checked here (normalised) so a wrong hull is never adopted.
+local function findBoat(model, x, y, z, radius)
+    local want = normModel(model)
+    for _, flags in { 0, 70, 127 } do
+        local h, err = call("VEHICLE::GET_CLOSEST_VEHICLE", "v3,f32,u64,i32->h",
+            x, y, z, radius, model, flags)
+        if err == nil and handleValid(h) then
+            local kind, kerr = call("ENTITY::GET_ENTITY_TYPE", "h->i32", h)
+            if kerr == nil and kind == 2 then
+                local m, _ = call("ENTITY::GET_ENTITY_MODEL", "h->u64", h)
+                local got = normModel(m)
+                if want ~= nil and got == want then
+                    return h
+                end
+                say(string.format("find: hull %s reports model %s, wanted %s - skipping",
+                    h, tostring(m), model))
+            end
+        end
+    end
+    return nil
+end
+-- leonida's delete chain: mission-entity, then DELETE_VEHICLE / DELETE_ENTITY (buffer, zeroed
+-- on success), then the deferred delete as a last resort.
+local function deleteEntity(h)
+    if not handleValid(h) then return true, nil end
+    call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", h, true, true)
+    local kind, kerr = call("ENTITY::GET_ENTITY_TYPE", "h->i32", h)
+    local function try(name)
+        local b = handleBuf(h)
+        if not pcall(vise.native.call, name, "buf->", b) then return false end
+        if buffer.tostring(b) == string.rep("\0", 16) then
+            say("delete: " .. name .. " - gone")
+            return true
+        end
+        return false
+    end
+    if kerr == nil and kind == 2 and try("VEHICLE::DELETE_VEHICLE") then return true, nil end
+    if try("ENTITY::DELETE_ENTITY") then return true, nil end
+    local ok, err = pcall(vise.native.call, "ENTITY::_DELETE_ENTITY_DEFERRED", "h->", h)
+    say("delete: deferred, type " .. tostring(kind))
+    return ok, err
+end
+
+-- One recall runs at a time; the tick walks these phases (leonida's load/create/find machine).
+local spawning = nil -- { idx, model, name, phase, wait }
+
+local function failRecall(why)
+    if spawning then
+        say("recall failed: " .. why)
+        hint("Brian couldn't bring the " .. spawning.name .. " out: " .. why .. ".", 6)
+        spawning = nil
+    end
+end
+
+local function startRecall(index)
+    if spawning then
+        hint("Brian is still bringing out your last boat - one at a time.", 4)
+        return
+    end
+    local b = fleet[index]
+    if not b then return end
+    if b.state == "a" and entityExists(b.veh) then
+        hint("That boat is already out on the water.", 4)
+        return
+    end
+    local c = catalogFor(b.model)
+    local name = c and c.name or "boat"
+    -- Maybe it never went away (e.g. after a restart): re-link it instead of spawning a twin.
+    local existing = findBoat(b.model, RECALL_X, RECALL_Y, RECALL_Z, FIND_RADIUS)
+    if existing then
+        b.state = "a"
+        b.veh = existing
+        saveFleet()
+        hint(string.format("The %s was already out - I've tied her up again.", name), 4)
+        say("recall: re-linked the " .. name .. " (hull " .. existing .. ")")
+        return
+    end
+    spawning = { idx = index, model = b.model, name = name, phase = "request", wait = 0.0 }
+    hint(string.format("Brian is bringing out the %s...", name), 4)
+    say(string.format("recall: %s (model %s) -> spot (%.1f, %.1f, %.1f) hdg %.2f",
+        name, b.model, RECALL_X, RECALL_Y, RECALL_Z, RECALL_HEADING))
+end
+
+local function tickSpawning(dt)
+    local s = spawning
+    if not s then return end
+    s.wait += dt
+    if s.phase == "request" then
+        call("STREAMING::REQUEST_MODEL", "u64->", s.model)
+        s.phase, s.wait = "load", 0.0
+    elseif s.phase == "load" then
+        if s.wait > MODEL_LOAD_TIMEOUT then
+            failRecall("her model never loaded")
+            return
+        end
+        local loaded, err = call("STREAMING::HAS_MODEL_LOADED", "u64->b", s.model)
+        if err == nil and loaded == true then
+            s.phase, s.wait = "create", 0.0
+        end
+    elseif s.phase == "create" then
+        if s.wait > CREATE_TIMEOUT then
+            failRecall("the slip was busy")
+            return
+        end
+        local taken, err = call("VISE::_CREATE_VEHICLE", "u64,v3,f32->i32",
+            s.model, RECALL_X, RECALL_Y, RECALL_Z, RECALL_HEADING)
+        if err == nil and taken == 0 then
+            return -- queue busy: try again next tick
+        elseif err == nil and taken == 1 then
+            s.phase, s.wait = "find", 0.0
+        else
+            local what = "an error"
+            if err == nil then what = tostring(taken) end
+            failRecall("the crane answered " .. what)
+        end
+    elseif s.phase == "find" then
+        if s.wait > FIND_TIMEOUT then
+            failRecall("she was created but never surfaced")
+            return
+        end
+        local hull = findBoat(s.model, RECALL_X, RECALL_Y, RECALL_Z, FIND_RADIUS)
+        if hull then
+            call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", hull, true, true)
+            local b = fleet[s.idx]
+            if b then
+                b.state = "a"
+                b.veh = hull
+                saveFleet()
+            end
+            local okc, hx, hy, hz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", hull, true)
+            local posStr = "n/a"
+            if okc and hx then posStr = string.format("%.1f, %.1f, %.1f", hx, hy, hz) end
+            say(string.format("recall: the %s is out (hull %s) at (%s) inWater=%s",
+                s.name, hull, posStr, tostring(inWater(hull))))
+            hint(string.format("The %s is on the water by the marina.", s.name), 5)
+            spawning = nil
+        end
+    end
+end
+
+local function storeBoat(index)
+    local b = fleet[index]
+    if not b then return end
+    local c = catalogFor(b.model)
+    local name = c and c.name or "boat"
+    if b.state ~= "a" or not b.veh or not entityExists(b.veh) then
+        b.state = "s"
+        b.veh = nil
+        saveFleet()
+        hint(string.format("The %s is already at the marina.", name), 4)
+        return
+    end
+    -- Don't yank a boat out from under the player.
+    local drv, derr = call("VEHICLE::GET_DRIVER_OF_VEHICLE", "h->h", b.veh)
+    local ped = me()
+    if derr == nil and drv ~= nil and ped ~= nil and drv == ped then
+        hint("Step out of the boat first, then Brian will store it.", 4)
+        return
+    end
+    local hull = b.veh
+    local ok, err = deleteEntity(hull)
+    b.state = "s"
+    b.veh = nil
+    saveFleet()
+    hint(string.format("Brian stored the %s.", name), 4)
+    say(string.format("store: the %s (hull %s) delete ok=%s %s", name, hull, tostring(ok), tostring(err)))
+end
+
 -- ---------- menu text (this VISE serves custom words by hash) ----------
 -- The game's list menu shows text labels; this build has no VISE::_SET_TEXT_LABEL, so each
 -- row's words are served under our own joaat hash via vise.gameui.text_set, and the menu
@@ -284,7 +498,7 @@ local function tryBuy(boat)
         return
     end
     say(string.format("bought the %s for %d", boat.name, boat.price))
-    hint(string.format("Bought the %s for %s. It is stored at the marina - recalling it arrives in M3.",
+    hint(string.format("Bought the %s for %s. It is stored at the marina - recall it from My fleet to bring her out.",
         boat.name, moneyText(boat.price)), 6)
 end
 
@@ -322,7 +536,7 @@ local function openFleetMenu()
     for i, b in ipairs(fleet) do
         local c = catalogFor(b.model)
         local name = c and c.name or ("Boat " .. i)
-        local state = "stored"
+        local state = "stored at the marina"
         if b.state == "a" then state = "out on the water" end
         table.insert(descs, { text = string.format("%s - %s - %s", name, moneyText(b.price), state) })
     end
@@ -331,13 +545,29 @@ local function openFleetMenu()
     end
     openList(descs, function(index: number)
         local b = fleet[index]
-        if b then
-            local c = catalogFor(b.model)
-            hint(string.format("The %s is waiting at the marina. Recalling it arrives in M3.",
-                c and c.name or "boat"), 4)
-        else
+        if not b then
             hint("Brian takes good care of empty docks. See you at the buy menu!", 4)
+            return
         end
+        local c = catalogFor(b.model)
+        local name = c and c.name or ("Boat " .. index)
+        local out = b.state == "a"
+        local actionText
+        if out then
+            actionText = string.format("Store the %s - put her away", name)
+        else
+            actionText = string.format("Recall the %s - bring her out", name)
+        end
+        openList({
+            { text = actionText },
+            { text = "Back" },
+        }, function(choice: number)
+            if choice == 1 then
+                if out then storeBoat(index) else startRecall(index) end
+            else
+                openFleetMenu()
+            end
+        end)
     end)
 end
 
@@ -346,8 +576,6 @@ local function openRoot()
     local descs = {
         { text = "Buy a boat" },
         { text = string.format("My fleet (%d/%d)", #fleet, MAX_FLEET) },
-        { text = "Recall a boat (M3, soon)" },
-        { text = "Store a boat (M3, soon)" },
         { text = "Sell a boat (M4, soon)" },
         { text = "About" },
     }
@@ -356,9 +584,11 @@ local function openRoot()
             openBuyMenu(1)
         elseif index == 2 then
             openFleetMenu()
-        elseif index == 6 then
-            hint("Linux remake v" .. VERSION .. ". Catalog and buying are in; recall, store and " ..
-                "the sale arrive in M3-M4. Original mod (c) sjackp.", 8)
+        elseif index == 3 then
+            hint("Selling boats arrives in M4 - Brian is still polishing the scales.", 4)
+        elseif index == 4 then
+            hint("Linux remake v" .. VERSION .. ". Buy, recall and store are in; selling arrives in " ..
+                "M4. Recall a boat from My fleet to see her appear on the water. Original mod (c) sjackp.", 9)
         else
             hint(descs[index].text .. " is not in this milestone yet.", 4)
         end
@@ -378,7 +608,7 @@ end
 
 local toldCash = false
 loadFleet()
-say("v" .. VERSION .. " loaded (M2: catalog + buying + fleet). GameUI " ..
+say("v" .. VERSION .. " loaded (M3: recall/store). GameUI " ..
     (okUI and "found" or "NOT found (blip/menu need scripts/lib/game_ui.luau)"))
 
 vise.on_tick(function(_dt: number)
@@ -396,6 +626,7 @@ vise.on_tick(function(_dt: number)
         local b = readBalance(BANK_PATHSET)
         say(string.format("cash: wallet=%s bank=%s", tostring(w), tostring(b)))
     end
+    tickSpawning(_dt)
 
     local x, y = myPos()
     if not x then return end
