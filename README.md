@@ -4,7 +4,8 @@ A native Ubuntu/Linux remake of the boat-shop / marina mod for GTA VI, running o
 [PengVIn](https://github.com/PengVIn) (the Linux mod loader) +
 [VISE](https://github.com/letilav0/VISE), game build **1.0.2.1**. Buy a boat from
 Brian's catalog, keep a fleet of up to five, recall a hull to your side, store it back
-at the marina, respray it in one of 61 colours, and sell it for 45% of what it cost.
+at the marina, respray it in one of 61 colours or three finishes, and sell it for 45% of
+what it cost.
 
 This is an **independent implementation** — 100% original Luau + Rust code. The boat
 catalog (model hashes, names, prices), marina coordinates, the 45% resale rate and the
@@ -60,8 +61,9 @@ See `pengvin/brians-marina/README.md` for the details.
    - **My fleet** — your boats (up to 5). Recall one (she lands in the water at your
      **saved spot**, see Known limits) or store it back at the marina.
    - **Sell a boat** — sell a *stored* boat for **45%** of what it cost.
-   - **Respray** — **Paint a boat** in one of 61 colours (free, like the original's shop),
-     or **Scan appearance** to log what a hull is currently wearing.
+   - **Respray** — **Paint a boat** in one of 61 colours or change its **finish** (gloss,
+     metallic, matte metallic — free, like the original's shop), or **Scan appearance** to
+     log what a hull is currently wearing.
    - **About** — version and credits.
 3. A recalled hull lands afloat at your saved water spot; board it and drive/sail off.
 
@@ -88,6 +90,14 @@ can be recalled again.
   six paint slots (remove the old item, fit the new). Fitting is asynchronous, so the shop
   verifies each colour with a short polling job before reporting it. The choice is stored
   per boat and re-applied on recall. (This build has no vehicle-colour natives at all.)
+- **Finish** (gloss / metallic / matte metallic) is the original's separate five-type-channel
+  layer; the 2026-12-22 scan proved each channel's three type items share one slot on this
+  build and that boats ship wearing gloss. Changing a type can strip the paired colour on
+  channel one — the original mod kept the layer read-only for exactly that reason — so a
+  finish change runs as one verified job: swap the type items, wait for them to settle,
+  re-fit the colour the boat was wearing, verify both, and if the colour does not come back
+  the original type items go back on and the record rolls back. Finishes are stored per boat
+  and re-applied on recall.
 - **Store** verifies the hull is really gone: the game never deletes a *mission entity*
   (the same marking that keeps your boat from despawning), so a hull that survives the
   delete chain is hidden under the map — out of sight and collision — rather than left
@@ -117,7 +127,7 @@ can be recalled again.
   you recall **from near that spot**; a recall from far away may never surface her. An
   `IS_ENTITY_IN_WATER` check plus fallback spots around the saved spot keep her off the dock
   and off land.
-- Respray covers **paint** only. No livery/gear/interior shops, no phone app or dockmaster
+- Respray covers **paint + finish** only. No livery/gear/interior shops, no phone app or dockmaster
   NPC (the original's NMVI UI has no Linux version); the scope is the core marina:
   buy / fleet / recall / store / respray / sell.
 
@@ -128,7 +138,8 @@ No game files are included.
 - Boat catalog and economy inspired by **Brian's Boatworks & Marina** by **sjackp**
   (© 2026, all rights reserved). That mod is Windows-only; this is an independent Linux
   remake. No code is copied — only game/economy facts (model hashes, names, prices,
-  coordinates, the 45% resale rate, the fleet cap, and the 61-colour paint palette).
+  coordinates, the 45% resale rate, the fleet cap, the 61-colour paint palette, and the
+  finish type-channel item hashes).
   See `data/boat_catalog.txt` for the provenance of the catalog data.
 - [VISE](https://github.com/letilav0/VISE) by letilav0, and the
   [PengVIn](https://github.com/PengVIn) mod loader.

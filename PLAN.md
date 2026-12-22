@@ -8,7 +8,7 @@
 | Original | https://github.com/sjackp/brians-boatworks-marina (Windows-only DLL + ViceHook plugin + NMVI UI) |
 | Target | PengVIn on Ubuntu, GTA VI Xbox 1.0.2.1 (`gameBuild 1794606036`) |
 | Approach | **New Linux-native mod** (VISE Luau script + PengVIn package), not a port |
-| Status | **Core complete + respray + field polish.** M1–M5 done (v0.1.0); M6 added the respray/paint shop and the field-test fixes (v0.2.4); M7 moved the prompt/blip to the boat ramp and the recall to the player's saved water spot (v0.2.5). All verified in game. |
+| Status | **Core complete + respray + finishes.** M1–M5 done (v0.1.0); M6 added the respray/paint shop and the field-test fixes (v0.2.4); M7 moved the prompt/blip to the boat ramp and the recall to the player's saved water spot (v0.2.5); M8 adds paint finishes with verified swap + auto colour restore (v0.2.6, pending field test). M1–M7 verified in game. |
 
 ---
 
@@ -181,6 +181,7 @@ VISE's live reload + `vise.log` make the fix loop fast.
 | M5 | **Docs**: README (install/controls/credits), LICENSE, catalog provenance, tag v0.1.0 | ✅ **done** — README + LICENSE + `data/boat_catalog.txt`; tagged `v0.1.0` (no in-game test needed) |
 | M6 | **Respray shop + field-test fixes** (post-v0.1.0): 61-colour paint shop via the equipment/mod-item system; recall lands the hull in **water** (marina slip, or beside the player with afloat verification); paint applied **asynchronously** with a verify job; store **verifies** the delete and hides the hull under the map when the game keeps it (mission entities are never deleted) | ✅ **verified in game** — recall lands afloat; live + stored respray both take; store puts the boat away quickly. Released as **v0.2.4** |
 | M7 | **Boat ramp + saved water spot** (post-v0.2.4): prompt + blip moved to the boat ramp SW of the hoist (the spot the player marked; z ground-snapped at runtime); recall now spawns the hull at the player's **saved water spot** (`RECALL_X/Y/Z`, the character position read back from the mod's own position log) after direction-aware spawning (ped forward vector, then gameplay camera) kept landing the hull off to the right in this build | ✅ **verified in game** — prompt/blip at the ramp; recall surfaces the hull at the saved spot, afloat. Released as **v0.2.5** |
+| M8 | **Paint finishes** (post-v0.2.5): Finish menu (gloss / metallic / matte metallic) in the respray shop — the original's separate five-type-channel layer. The 2026-12-22 read-only scan proved each channel's three type items share one slot on this build (`C22B0BD3 / 1FD596CB / DD9E4400 / 6791DBB5 / FD5446D9`) and that boats ship wearing gloss on ch1–3; it also proved `_IS_MOD_INSTALLED_ON_VEHICLE` answers "is the slot occupied", not "is this item fitted". Because changing a type can strip the paired colour on channel one (the original kept the layer read-only for that reason), a finish change is one phased job: swap the type items → settle → re-fit the colour the boat was wearing → verify both → auto-rollback (original type items back, record rolled back) if the colour does not come back. Finishes persist per boat (`vise.storage` fleet record) and re-apply on recall | 🔨 **built, pending field test** — v0.2.6 |
 
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
@@ -195,6 +196,7 @@ Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/ge
 | Save-edit conflicts | N/A after the M2 revision: the fleet lives in `vise.storage`, not the save; we never write save files at all |
 | Menu text | This VISE build lacks `VISE::_SET_TEXT_LABEL` (profile has no `hooks.text_labels`), so `GameUI.menu` string rows fail; words are served via `vise.gameui.text_set` under joaat hashes and rows are passed as hashes (bank-heist/vicehustling pattern) |
 | Original is all-rights-reserved | We write 100% original Luau code; only *facts* (model hashes, names, prices, coords) are carried over, with credit in README (§9) |
+| ~~Paint finishes may strip the colour~~ **Built in M8 with a safety net** — the original's `Paint.h` keeps the type layer read-only because "changing type can remove both paired items on channel one". The M8 job swaps the type items, re-fits the colour the boat was wearing, verifies both, and rolls the original type items + record back if the colour does not come back; the 2026-12-22 scan proved the type slots and the hazard's shape before any apply logic was written | Phased swap → settle → re-fit → verify → auto-rollback job; finish record only kept when the colour verifies |
 
 ## 9. Credits & licensing
 
@@ -212,8 +214,7 @@ Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/ge
 
 The core marina is complete (v0.1.0), the respray shop plus field-test fixes shipped as
 **v0.2.4**, and the boat-ramp prompt/blip + saved-water-spot recall shipped as **v0.2.5**.
-The next candidate (the user's call): **paint finishes** — the original mod's gloss/metallic/
-matte finish channels (its `Paint.h` keeps the type items read-only: changing type can strip
-both paired items on channel one, so a safe build would change the finish + immediately
-re-fit the colour, or offer preset variants). After that: unique-preset variants, dockmaster
-NPC, phone icon, livery/gear/interior shops.
+**Paint finishes** (the original's gloss/metallic/matte type channels) are built as **v0.2.6**
+— M8 above — with the phased swap + auto colour-restore job the read-only scan made safe, and
+are pending the user's field test. After that: unique-preset variants, dockmaster NPC, phone
+icon, livery/gear/interior shops.

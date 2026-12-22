@@ -67,6 +67,15 @@
 --     streams hulls near the player, so the spot works when the player recalls from near it;
 --     the afloat check + fallback ring around the spot still apply.
 --   * recall logs the landing spot, so a bad spawn is diagnosable from vise.log.
+-- 0.2.6: paint finishes (2026-12-22): the respray shop gains a Finish menu - gloss, metallic,
+--   matte metallic - on top of the 61 colours. The original mod kept its type layer read-only
+--   because "changing type can remove both paired items on channel one" (src/Paint.h), so a
+--   finish change here is one verified job: swap the five type-channel items, wait for them to
+--   settle, re-fit whatever colour the boat was wearing, verify both - and if the colour does
+--   not come back, the original type items go back on and the saved record rolls back. The
+--   2026-12-22 scan proved each channel's three type items share one slot on this build
+--   (C22B0BD3 / 1FD596CB / DD9E4400 / 6791DBB5 / FD5446D9) and that boats ship wearing gloss
+--   on channels 1-3. Finishes persist per boat and are re-applied on recall.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -77,7 +86,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.5"
+local VERSION = "0.2.6"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -164,6 +173,21 @@ local PAINT_NAMES = {
    "Ultra Blue", "Harbor Blue", "Spinnaker Blue", "Nautical Blue", "Steel Blue", "Blue",
    "Dark Blue", "Galaxy Blue", "Midnight Blue", "Black Blue", "Black Purple", "Dark Magenta",
 }
+-- The original's 5 paint "type" channels (gloss / metallic / matte metallic), from src/Paint.h:
+-- a separate finish layer from the 61 colour swatches. The 2026-12-22 scan proved that on this
+-- build each channel's three type items share one slot (the hashes below, resolved at runtime
+-- with _GET_VEHICLE_MOD_ITEM_SLOT), and that the original kept the layer read-only because
+-- changing a type can strip the paired colour on channel one - so a finish change re-fits the
+-- colour right after (see the finish job below).
+local FINISH_SLOTS = { 0xC22B0BD3, 0x1FD596CB, 0xDD9E4400, 0x6791DBB5, 0xFD5446D9 }
+local FINISH_TYPES = {
+    { 0xFB76CEB1, 0x11682522, 0x3EC79964 }, -- channel 1: gloss, metallic, matte metallic
+    { 0x6FDFBF3F, 0x642A68CA, 0x3AFA0810 }, -- channel 2
+    { 0xF33FD98E, 0xDE2F9A81, 0x19A3FA89 }, -- channel 3
+    { 0x94C04466, 0x9438CE08, 0x10C5820E }, -- channel 4
+    { 0x0428811B, 0x2FD9CA46, 0x05AC7C01 }, -- channel 5
+}
+local FINISH_NAMES = { "Gloss", "Metallic", "Matte Metallic" }
 local PAINT_SWATCHES = {
     { 0x7607D92B, 0xBEECEB6E, 0x9F1B818E, 0xE2C8C412, 0x87DF3C39, 0x1363BEE4 }, -- White
     { 0xBF536A49, 0x1BAB7252, 0x5FA909BF, 0xAC499A0A, 0xFDCFC205, 0xBA1CCE2D }, -- Pure White
@@ -352,7 +376,7 @@ local function spend(amount)
 end
 
 -- ---------- fleet store (vise.storage, the mod's own key-value store) ----------
-local fleet = {} -- fleet[i] = { model = "0x..", price = n, state = "s"|"a" }
+local fleet = {} -- fleet[i] = { model = "0x..", price = n, state = "s"|"a", paint = 1-61?, finish = 1-3? }
 local function loadFleet()
     local ok, stored = pcall(vise.storage.get, "fleet")
     if not ok or type(stored) ~= "table" or stored.v ~= 1 or type(stored.boats) ~= "table" then
@@ -368,7 +392,11 @@ local function loadFleet()
             if type(b.paint) == "number" and b.paint >= 1 and b.paint <= #PAINT_SWATCHES then
                 paint = math.floor(b.paint)
             end
-            table.insert(fleet, { model = b.model, price = b.price, state = st, paint = paint })
+            local finish = nil
+            if type(b.finish) == "number" and b.finish >= 1 and b.finish <= 3 then
+                finish = math.floor(b.finish)
+            end
+            table.insert(fleet, { model = b.model, price = b.price, state = st, paint = paint, finish = finish })
         end
     end
     say(string.format("fleet: %d boat(s) loaded from mod storage", #fleet))
@@ -376,7 +404,7 @@ end
 local function saveFleet()
     local boats = {}
     for _, b in ipairs(fleet) do
-        table.insert(boats, { model = b.model, price = b.price, state = b.state, paint = b.paint })
+        table.insert(boats, { model = b.model, price = b.price, state = b.state, paint = b.paint, finish = b.finish })
     end
     local ok, a = pcall(vise.storage.set, "fleet", { v = 1, boats = boats })
     local good = ok and a ~= false
@@ -543,6 +571,217 @@ local function tickPaint(_dt: number)
         hint(string.format("The %s refused that paint - the game never showed it.", j.name), 6)
     end
 end
+
+-- ---------- live finish (type-channel swap, colour re-fit, verify, rollback) ----------
+-- The finish layer is the original's 5 type channels (FINISH_SLOTS / FINISH_TYPES above). The
+-- 2026-12-22 scan proved each channel's three type items share one slot on this build, and the
+-- original's Paint.h hazard is real: changing a type can strip the paired colour on channel one.
+-- So a finish change is one job with phases: swap the type items and wait for them to settle,
+-- re-fit whatever colour the boat was wearing, verify both - and if the colour does not come
+-- back, the original type items go back on and the saved record is rolled back.
+local finishJob = nil -- { veh, name, idx, orig, want, target, rec, prev, phase, wait, swapped }
+
+-- The six colour items a boat is wearing right now (nil where a slot is empty). A finish change
+-- must not change the colour, so this snapshot is what the re-fit aims at.
+local function captureColorTarget(veh)
+    local t = {}
+    for i = 1, 6 do
+        t[i] = paintSlotItem(veh, PAINT_SLOTS[i])
+    end
+    return t
+end
+
+-- The finish (1-3) a boat's type slots mostly wear, and how many of the five slots wear a type
+-- item at all. nil / 0 when the hull has no finish layer fitted.
+local function finishWorn(veh)
+    local counts, layers = {}, 0
+    for ch = 1, 5 do
+        local item = paintSlotItem(veh, FINISH_SLOTS[ch])
+        if item then
+            for t = 1, 3 do
+                if FINISH_TYPES[ch][t] == item then
+                    counts[t] = (counts[t] or 0) + 1
+                    layers += 1
+                    break
+                end
+            end
+        end
+    end
+    local best, bestN = nil, 0
+    for t = 1, 3 do
+        if (counts[t] or 0) > bestN then
+            best = t
+            bestN = counts[t]
+        end
+    end
+    return best, layers
+end
+
+-- Put the original type items back (used by the rollback path).
+local function restoreOriginalFinish(veh, j)
+    for ch, old in pairs(j.orig) do
+        local cur = paintSlotItem(veh, FINISH_SLOTS[ch])
+        if cur ~= old then
+            if cur then call("VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", "h,u32->", veh, cur) end
+            call("VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE", "h,u32,b->", veh, old, false)
+        end
+    end
+end
+
+-- Re-fit the six colour slots onto the snapshot taken before the swap (remove what is off-target,
+-- fit the target item). Idempotent per state: once everything matches, nothing is re-issued.
+local function issueColorRefit(veh, target)
+    for i = 1, 6 do
+        local want = target[i]
+        local old = paintSlotItem(veh, PAINT_SLOTS[i])
+        if old ~= want then
+            if old then call("VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", "h,u32->", veh, old) end
+            if want then call("VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE", "h,u32,b->", veh, want, false) end
+        end
+    end
+end
+
+local function finishWornMatch(veh, j)
+    for ch, desired in pairs(j.want) do
+        if paintSlotItem(veh, FINISH_SLOTS[ch]) ~= desired then return false end
+    end
+    return true
+end
+
+local function colorTargetMatch(veh, target)
+    for i = 1, 6 do
+        if paintSlotItem(veh, PAINT_SLOTS[i]) ~= target[i] then return false end
+    end
+    return true
+end
+
+-- Swap the boat's type items to finish `idx` and start verifying the job. `target` is the six
+-- colour items to keep (captureColorTarget, or a PAINT_SWATCHES row on recall). `rec` / `prev`
+-- roll the saved record back if the colour does not survive; pass nil for both when there is no
+-- record to undo.
+local function startFinish(veh, name, idx, target, rec, prev)
+    if not FINISH_NAMES[idx] or not target then return false end
+    if finishJob then
+        say("finish: a finish job is already running - this one was skipped")
+        return false
+    end
+    local orig, want, swaps = {}, {}, 0
+    for ch = 1, 5 do
+        local current = paintSlotItem(veh, FINISH_SLOTS[ch])
+        if current then
+            local isType = false
+            for t = 1, 3 do
+                if FINISH_TYPES[ch][t] == current then
+                    isType = true
+                    break
+                end
+            end
+            if isType then
+                orig[ch] = current
+                want[ch] = FINISH_TYPES[ch][idx]
+                if current ~= want[ch] then
+                    swaps += 1
+                    call("VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", "h,u32->", veh, current)
+                    call("VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE", "h,u32,b->", veh, want[ch], false)
+                end
+            end
+        end
+    end
+    finishJob = { veh = veh, name = name, idx = idx, orig = orig, want = want, target = target,
+        rec = rec, prev = prev, phase = "finish", wait = 0.0, swapped = swaps > 0 }
+    if swaps > 0 then
+        say(string.format("finish: swapping %d type slot(s) to %s on the %s, then re-fitting the colour",
+            swaps, FINISH_NAMES[idx], name))
+    else
+        say(string.format("finish: the %s already wears %s on every fitted type slot - re-fitting the colour",
+            name, FINISH_NAMES[idx]))
+    end
+    return true
+end
+
+-- Recall: the hull is fresh, so the colour target is the saved swatch (or whatever the hull is
+-- wearing when no colour is saved); the finish swap runs first and the colour re-fit after it.
+local function startFinishFromRecord(veh, name, finishIdx, paintIdx)
+    local target
+    if paintIdx and PAINT_SWATCHES[paintIdx] then
+        target = PAINT_SWATCHES[paintIdx]
+    else
+        target = captureColorTarget(veh)
+    end
+    return startFinish(veh, name, finishIdx, target, nil, nil)
+end
+
+local function tickFinishJob(_dt: number)
+    local j = finishJob
+    if not j then return end
+    j.wait += _dt
+    if not entityExists(j.veh) then
+        finishJob = nil
+        say(string.format("finish: the %s went away mid-finish - her record keeps the finish for the next recall", j.name))
+        hint(string.format("The %s went away - the finish is saved for her next recall.", j.name), 5)
+        return
+    end
+    if j.phase == "finish" then
+        if finishWornMatch(j.veh, j) then
+            j.phase = "color"
+            j.wait = 0.0
+            issueColorRefit(j.veh, j.target)
+        elseif j.wait > 4.0 then
+            j.phase = "rollback"
+            j.wait = 0.0
+            say(string.format("finish: the type items never settled on the %s - restoring her original finish", j.name))
+            if j.rec then
+                j.rec.finish = j.prev
+                saveFleet()
+            end
+            restoreOriginalFinish(j.veh, j)
+            issueColorRefit(j.veh, j.target)
+        end
+        return
+    end
+    if j.phase == "color" then
+        if colorTargetMatch(j.veh, j.target) then
+            finishJob = nil
+            say(string.format("finish: the %s wears %s and her colour verified", j.name, FINISH_NAMES[j.idx]))
+            if j.swapped then
+                hint(string.format("The %s is now in %s finish. Looking sharp.", j.name, FINISH_NAMES[j.idx]), 5)
+            else
+                hint(string.format("The %s already wears %s finish - colour verified.", j.name, FINISH_NAMES[j.idx]), 4)
+            end
+            return
+        end
+        if j.wait > 8.0 then
+            j.phase = "rollback"
+            j.wait = 0.0
+            say(string.format("finish: the colour did not survive the swap on the %s - restoring her original finish", j.name))
+            if j.rec then
+                j.rec.finish = j.prev
+                saveFleet()
+            end
+            restoreOriginalFinish(j.veh, j)
+            issueColorRefit(j.veh, j.target)
+        end
+        return
+    end
+    -- phase == "rollback": verify the restore, then report either way
+    local finishOk = true
+    for ch, old in pairs(j.orig) do
+        if paintSlotItem(j.veh, FINISH_SLOTS[ch]) ~= old then
+            finishOk = false
+            break
+        end
+    end
+    if finishOk and colorTargetMatch(j.veh, j.target) then
+        finishJob = nil
+        say(string.format("finish: the %s is back to her original finish and colour", j.name))
+        hint(string.format("The %s kept her original finish - the new one did not take cleanly.", j.name), 6)
+    elseif j.wait > 8.0 then
+        finishJob = nil
+        say(string.format("finish: the %s could not be stabilised after the finish change", j.name))
+        hint(string.format("Something went wrong with the %s's finish - Brian is sorry.", j.name), 6)
+    end
+end
+
 local function inWater(h)
     if not handleValid(h) then return nil end
     local ok, w = pcall(vise.native.call, "ENTITY::IS_ENTITY_IN_WATER", "h->b", h)
@@ -775,7 +1014,9 @@ local function startRecall(index)
             hint(string.format("The %s was already out - I've tied her up again.", name), 4)
             say(string.format("recall: re-linked the %s (hull %s), %s",
                 name, hullTag(existing), moved and "now next to you" or "left where she was"))
-            if b.paint then
+            if b.finish then
+                startFinishFromRecord(existing, name, b.finish, b.paint)
+            elseif b.paint then
                 startPaint(existing, b.paint, name, true)
             end
             return
@@ -864,7 +1105,9 @@ local function tickSpawning(dt)
                 b.state = "a"
                 b.veh = hull
                 saveFleet()
-                if b.paint then
+                if b.finish then
+                    startFinishFromRecord(hull, s.name, b.finish, b.paint)
+                elseif b.paint then
                     startPaint(hull, b.paint, s.name, true)
                 end
             end
@@ -941,18 +1184,6 @@ local SCAN_PAINT_SLOTS = {
     { "paint9", 0x68DBE4F2 }, { "paint10", 0xCA4430C4 }, { "paint11", 0x69D2023B }, { "paint12", 0x805D8F10 },
 }
 local SCAN_RADIUS = 80.0 -- metres: how far an active boat may be and still be scanned
-
--- The original's 5 paint "type" channels (gloss / metallic / matte_metallic), from src/Paint.h.
--- A separate finish layer from the 61 colour swatches; the original kept these read-only because
--- changing a type can strip the paired colour. Used by the finish diagnostic in startScan below.
-local FINISH_TYPES = {
-    { 0xFB76CEB1, 0x11682522, 0x3EC79964 }, -- channel 1: gloss, metallic, matte_metallic
-    { 0x6FDFBF3F, 0x642A68CA, 0x3AFA0810 }, -- channel 2
-    { 0xF33FD98E, 0xDE2F9A81, 0x19A3FA89 }, -- channel 3
-    { 0x94C04466, 0x9438CE08, 0x10C5820E }, -- channel 4
-    { 0x0428811B, 0x2FD9CA46, 0x05AC7C01 }, -- channel 5
-}
-local FINISH_NAMES = { "gloss", "metallic", "matte_metallic" }
 
 -- A u32 hash as 8 hex digits, or "empty" for the 0 / 0xFFFFFFFF sentinels the game uses for
 -- "no item in this slot".
@@ -1082,31 +1313,28 @@ local function startScan()
             say(string.format("scan: slot %s (%08X) read failed: %s", s[1], s[2], tostring(err)))
         end
     end
-    -- Finish/type diagnostic (read-only): the original's 5 type channels (gloss/metallic/
-    -- matte_metallic) are a separate finish layer from the 61 colour swatches, and the original
-    -- kept them read-only because changing a type can strip the paired colour. Before building
-    -- any "dynamic finish" we need to know whether these slots exist on this build's boats and
-    -- what they wear. For each channel: the slot each type item belongs to, the category the
-    -- item database reports for the gloss item, and which finish (if any) is currently fitted.
-    say("scan: --- finish/type diagnostic ---")
+    -- Finish/type report (read-only): what the hull's five type slots wear right now. (The first
+    -- version of this diagnostic asked _IS_MOD_INSTALLED_ON_VEHICLE per type item, but that
+    -- native answers "is this slot occupied", not "is this exact item fitted" - it claimed
+    -- matte_metallic on a hull the grouped list showed wearing gloss. Reading the slot's item
+    -- and matching it against the channel's three type items is the truthful way.)
+    say("scan: --- finish/type report ---")
     for ch = 1, 5 do
-        local row = FINISH_TYPES[ch]
-        local fittedName, fittedSlot = "none", "empty"
-        local slots = {}
-        for t = 1, 3 do
-            local item = row[t]
-            local slot = call("VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT", "u32->u32", item)
-            slots[t] = (type(slot) == "number") and hashOrEmpty(slot) or "?"
-            local inst = call("VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE", "h,u32->b", veh, item)
-            if inst == true then
-                fittedName = FINISH_NAMES[t]
-                fittedSlot = slots[t]
+        local item = paintSlotItem(veh, FINISH_SLOTS[ch])
+        local fitted = "none"
+        if item then
+            fitted = "other (" .. hashOrEmpty(item) .. ")"
+            for t = 1, 3 do
+                if FINISH_TYPES[ch][t] == item then
+                    fitted = FINISH_NAMES[t] .. " (" .. hashOrEmpty(item) .. ")"
+                end
             end
         end
-        local cat = call("ITEMDATABASE::_GET_ITEM_CATEGORY", "u32->i32", row[1])
-        say(string.format("scan: finish ch%d: slots gloss=%s metallic=%s matte=%s | category(gloss)=%s | fitted=%s (%s)",
-            ch, slots[1], slots[2], slots[3], type(cat) == "number" and tostring(cat) or "?", fittedName, fittedSlot))
+        say(string.format("scan: finish ch%d (slot %s): %s", ch, hashOrEmpty(FINISH_SLOTS[ch]), fitted))
     end
+    local worn, layers = finishWorn(veh)
+    say(string.format("scan: finish summary: %d of 5 type slots fitted, majority = %s",
+        layers, worn and FINISH_NAMES[worn] or "none"))
     -- the slots, the presets, then the fitted items (grouped on the following ticks)
     local slots = readArray("mod-slots", "VEHICLE::_GET_MOD_SLOTS_FOR_VEHICLE", "h,buf->", veh)
     if slots then scanLogList("mod-slots", slots) end
@@ -1387,12 +1615,17 @@ local function openSellMenu()
 end
 
 -- ---------- respray shop (61 colours from the original's palette; free, like the original) ----------
-local PAINT_PAGE = 10 -- colours per page (the list menu holds 12 rows: + prev + next)
+local PAINT_PAGE = 9 -- colours per page (the list menu holds 12 rows: + finish + prev + next)
 local openPaintShop -- forward: openColorMenu bounces back here when the boat is gone
+local openColorMenu -- forward: openFinishMenu bounces back here
 
 local function tryPaint(index, swatch)
     local b = fleet[index]
     if not b then return end
+    if finishJob then
+        hint("Brian is still verifying a finish job - one paint job at a time.", 4)
+        return
+    end
     local c = catalogFor(b.model)
     local name = c and c.name or ("Boat " .. index)
     b.paint = swatch
@@ -1411,7 +1644,82 @@ local function tryPaint(index, swatch)
     end
 end
 
-local function openColorMenu(index, page)
+-- Put a finish (gloss / metallic / matte metallic) on a boat. The type swap can strip the paired
+-- colour, so a live boat runs the full job: swap, re-fit the colour she is wearing, verify, and
+-- roll back if the colour does not come back. Stored boats just keep the record for recall.
+local function tryFinish(index, finishIdx)
+    local b = fleet[index]
+    if not b then return end
+    if paintJob then
+        hint("Brian is still verifying a respray - one paint job at a time.", 4)
+        return
+    end
+    local c = catalogFor(b.model)
+    local name = c and c.name or ("Boat " .. index)
+    if b.state == "a" and b.veh and entityExists(b.veh) then
+        local _, layers = finishWorn(b.veh)
+        if layers == 0 then
+            hint("That hull has no finish layer fitted - nothing to change on her.", 5)
+            say(string.format("finish: the %s has no type items fitted - record left alone", name))
+            return
+        end
+        local prev = b.finish
+        b.finish = finishIdx
+        if not saveFleet() then
+            b.finish = prev
+            hint("Brian could not keep the record - the finish was not saved.", 5)
+            return
+        end
+        local target = captureColorTarget(b.veh)
+        if startFinish(b.veh, name, finishIdx, target, b, prev) then
+            hint(string.format("Brian is laying the %s finish on her...", FINISH_NAMES[finishIdx]), 3)
+        end
+    else
+        local prev = b.finish
+        b.finish = finishIdx
+        if not saveFleet() then
+            b.finish = prev
+            hint("Brian could not keep the record - the finish was not saved.", 5)
+            return
+        end
+        say(string.format("finish: the %s will wear %s finish when recalled", name, FINISH_NAMES[finishIdx]))
+        hint(string.format("Saved - the %s will wear %s finish the next time she is recalled.", name, FINISH_NAMES[finishIdx]), 5)
+    end
+end
+
+local function openFinishMenu(index, page)
+    local b = fleet[index]
+    if not b then openPaintShop() return end
+    local c = catalogFor(b.model)
+    local name = c and c.name or ("Boat " .. index)
+    local worn = nil
+    if b.state == "a" and b.veh and entityExists(b.veh) then
+        worn = finishWorn(b.veh)
+    end
+    local cur = b.finish or worn
+    local descs = {}
+    for t = 1, 3 do
+        local mark = ""
+        if cur == t then mark = " (current)" end
+        table.insert(descs, { text = FINISH_NAMES[t] .. mark })
+    end
+    table.insert(descs, { text = string.format("Finish for the %s", name) })
+    table.insert(descs, { text = "Back" })
+    openList(descs, function(sel: number)
+        if sel <= 3 then
+            openList({
+                { text = string.format("Put %s finish on the %s?", FINISH_NAMES[sel], name) },
+                { text = "Back" },
+            }, function(choice: number)
+                if choice == 1 then tryFinish(index, sel) else openFinishMenu(index, page) end
+            end)
+        else
+            openColorMenu(index, page)
+        end
+    end)
+end
+
+openColorMenu = function(index, page)
     page = page or 1
     local b = fleet[index]
     if not b then openPaintShop() return end
@@ -1425,9 +1733,19 @@ local function openColorMenu(index, page)
         if b.paint == i then mark = " (current)" end
         table.insert(descs, { text = PAINT_NAMES[i] .. mark })
     end
+    -- The finish row: what the record says, or - for a boat out on the water with no record yet -
+    -- what her type slots are actually wearing.
+    local flabel = "not set"
+    if b.finish then
+        flabel = FINISH_NAMES[b.finish]
+    elseif b.state == "a" and b.veh and entityExists(b.veh) then
+        local worn = finishWorn(b.veh)
+        if worn then flabel = FINISH_NAMES[worn] end
+    end
+    table.insert(descs, { text = "Finish: " .. flabel })
     table.insert(descs, { text = "Previous page", enabled = page > 1 })
     table.insert(descs, { text = "Next page", enabled = last < #PAINT_SWATCHES })
-    local colorRows = last - first + 1 -- the nav rows sit right after the colour rows
+    local colorRows = last - first + 1 -- the finish + nav rows sit right after the colour rows
     openList(descs, function(sel: number)
         if sel <= colorRows then
             local ci = first + sel - 1
@@ -1437,9 +1755,11 @@ local function openColorMenu(index, page)
             }, function(choice: number)
                 if choice == 1 then tryPaint(index, ci) else openColorMenu(index, page) end
             end)
-        elseif sel == colorRows + 1 and page > 1 then
+        elseif sel == colorRows + 1 then
+            openFinishMenu(index, page)
+        elseif sel == colorRows + 2 and page > 1 then
             openColorMenu(index, page - 1)
-        elseif sel == colorRows + 2 and last < #PAINT_SWATCHES then
+        elseif sel == colorRows + 3 and last < #PAINT_SWATCHES then
             openColorMenu(index, page + 1)
         end
     end)
@@ -1543,6 +1863,7 @@ vise.on_tick(function(_dt: number)
     end
     tickSpawning(_dt)
     tickPaint(_dt)
+    tickFinishJob(_dt)
     tickDelete(_dt)
     tickScan()
     -- Every ~2 s, return any boat whose hull is gone (destroyed while out) to storage.
