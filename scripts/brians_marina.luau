@@ -673,12 +673,16 @@ vise.on_tick(function(_dt: number)
         say(string.format("cash: wallet=%s bank=%s", tostring(w), tostring(b)))
     end
     tickSpawning(_dt)
-    -- Snapshot the player's position every ~10 s so a recall can return the hull there even
-    -- if the game is closed hard (the on_unload save below is the precise one).
+    -- Seed a position the first time so there is always a spot to recall to. After that the
+    -- game-close save (on_unload) keeps "where you left off" current, and this leaves it be -
+    -- otherwise a recall would chase your live position instead of your last known one.
     lastPosT += _dt
     if lastPosT >= 10.0 then
         lastPosT = 0.0
-        saveLastPos()
+        local ok, have = pcall(vise.storage.get, LASTPOS_KEY)
+        if not (ok and type(have) == "table" and type(have.x) == "number") then
+            saveLastPos()
+        end
     end
 
     local x, y = myPos()
