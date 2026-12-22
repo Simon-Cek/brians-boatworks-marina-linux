@@ -67,8 +67,9 @@
 --     streams hulls near the player, so the spot works when the player recalls from near it;
 --     the afloat check + fallback ring around the spot still apply.
 --   * recall logs the landing spot, so a bad spawn is diagnosable from vise.log.
--- 0.2.6: paint finishes (2026-12-22): the respray shop gains a Finish menu - gloss, metallic,
---   matte metallic - on top of the 61 colours. The original mod kept its type layer read-only
+-- 0.2.6: paint finishes (2026-12-22): picking a boat in the respray shop now opens a two-step
+--   picker - Colour (the 61 swatches) or Finish (gloss, metallic, matte metallic) - each with
+--   its own list. The original mod kept its type layer read-only
 --   because "changing type can remove both paired items on channel one" (src/Paint.h), so a
 --   finish change here is one verified job: swap the five type-channel items, wait for them to
 --   settle, re-fit whatever colour the boat was wearing, verify both - and if the colour does
