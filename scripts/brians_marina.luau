@@ -137,10 +137,9 @@ local function loadFleet()
     fleet = {}
     for _, b in ipairs(stored.boats) do
         if type(b) == "table" and type(b.model) == "string" and type(b.price) == "number" then
-            table.insert(fleet, {
-                model = b.model, price = b.price,
-                state = if b.state == "a" then "a" else "s",
-            })
+            local st = "s"
+            if b.state == "a" then st = "a" end
+            table.insert(fleet, { model = b.model, price = b.price, state = st })
         end
     end
     say(string.format("fleet: %d boat(s) loaded from mod storage", #fleet))
@@ -173,7 +172,8 @@ local function rowLabel(words: string): number?
     if type(g) ~= "table" or type(g.text_set) ~= "function" then return nil end
     local cached = rowHashes[words]
     if cached ~= nil then
-        return if cached == false then nil else cached end
+        if cached == false then return nil end
+        return cached
     end
     local oko, hash = pcall(vise.joaat, "marina_" .. words)
     if not oko or type(hash) ~= "number" or hash <= 0 then
@@ -195,7 +195,11 @@ local function gameRows(descs: { { text: string, enabled: boolean? } }): { any }
     for i, d in ipairs(descs) do
         local h = rowLabel(d.text)
         if h == nil then return nil end
-        rows[i] = if d.enabled == false then { text = h, enabled = false } else h
+        if d.enabled == false then
+            rows[i] = { text = h, enabled = false }
+        else
+            rows[i] = h
+        end
     end
     return rows
 end
@@ -283,7 +287,8 @@ local function openFleetMenu()
     for i, b in ipairs(fleet) do
         local c = catalogFor(b.model)
         local name = c and c.name or ("Boat " .. i)
-        local state = if b.state == "a" then "out on the water" else "stored"
+        local state = "stored"
+        if b.state == "a" then state = "out on the water" end
         table.insert(descs, { text = string.format("%s - %s - %s", name, moneyText(b.price), state) })
     end
     if #descs == 0 then
