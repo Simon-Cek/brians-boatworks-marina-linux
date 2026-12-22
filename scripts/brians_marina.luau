@@ -1615,9 +1615,10 @@ local function openSellMenu()
 end
 
 -- ---------- respray shop (61 colours from the original's palette; free, like the original) ----------
-local PAINT_PAGE = 9 -- colours per page (the list menu holds 12 rows: + finish + prev + next)
-local openPaintShop -- forward: openColorMenu bounces back here when the boat is gone
-local openColorMenu -- forward: openFinishMenu bounces back here
+local PAINT_PAGE = 10 -- colours per page (the list menu holds 12 rows: + prev + next)
+local openPaintShop -- forward: menus bounce back here when the boat is gone
+local openColorMenu -- forward: openPaintKindMenu opens the colour list
+local openPaintKindMenu -- forward: openFinishMenu's Back bounces here
 
 local function tryPaint(index, swatch)
     local b = fleet[index]
@@ -1687,7 +1688,7 @@ local function tryFinish(index, finishIdx)
     end
 end
 
-local function openFinishMenu(index, page)
+local function openFinishMenu(index)
     local b = fleet[index]
     if not b then openPaintShop() return end
     local c = catalogFor(b.model)
@@ -1711,10 +1712,10 @@ local function openFinishMenu(index, page)
                 { text = string.format("Put %s finish on the %s?", FINISH_NAMES[sel], name) },
                 { text = "Back" },
             }, function(choice: number)
-                if choice == 1 then tryFinish(index, sel) else openFinishMenu(index, page) end
+                if choice == 1 then tryFinish(index, sel) else openFinishMenu(index) end
             end)
         else
-            openColorMenu(index, page)
+            openPaintKindMenu(index)
         end
     end)
 end
@@ -1733,19 +1734,9 @@ openColorMenu = function(index, page)
         if b.paint == i then mark = " (current)" end
         table.insert(descs, { text = PAINT_NAMES[i] .. mark })
     end
-    -- The finish row: what the record says, or - for a boat out on the water with no record yet -
-    -- what her type slots are actually wearing.
-    local flabel = "not set"
-    if b.finish then
-        flabel = FINISH_NAMES[b.finish]
-    elseif b.state == "a" and b.veh and entityExists(b.veh) then
-        local worn = finishWorn(b.veh)
-        if worn then flabel = FINISH_NAMES[worn] end
-    end
-    table.insert(descs, { text = "Finish: " .. flabel })
     table.insert(descs, { text = "Previous page", enabled = page > 1 })
     table.insert(descs, { text = "Next page", enabled = last < #PAINT_SWATCHES })
-    local colorRows = last - first + 1 -- the finish + nav rows sit right after the colour rows
+    local colorRows = last - first + 1 -- the nav rows sit right after the colour rows
     openList(descs, function(sel: number)
         if sel <= colorRows then
             local ci = first + sel - 1
@@ -1755,12 +1746,40 @@ openColorMenu = function(index, page)
             }, function(choice: number)
                 if choice == 1 then tryPaint(index, ci) else openColorMenu(index, page) end
             end)
-        elseif sel == colorRows + 1 then
-            openFinishMenu(index, page)
-        elseif sel == colorRows + 2 and page > 1 then
+        elseif sel == colorRows + 1 and page > 1 then
             openColorMenu(index, page - 1)
-        elseif sel == colorRows + 3 and last < #PAINT_SWATCHES then
+        elseif sel == colorRows + 2 and last < #PAINT_SWATCHES then
             openColorMenu(index, page + 1)
+        end
+    end)
+end
+
+-- After picking a boat: colour or finish? Each opens its own list. The rows also show what the
+-- boat is wearing now - the record for colour, and for finish the record or (on a live boat with
+-- no record yet) what her type slots are actually wearing.
+openPaintKindMenu = function(index)
+    local b = fleet[index]
+    if not b then openPaintShop() return end
+    local colorLabel = "stock paint"
+    if b.paint then colorLabel = PAINT_NAMES[b.paint] end
+    local finishLabel = "not set"
+    if b.finish then
+        finishLabel = FINISH_NAMES[b.finish]
+    elseif b.state == "a" and b.veh and entityExists(b.veh) then
+        local worn = finishWorn(b.veh)
+        if worn then finishLabel = FINISH_NAMES[worn] end
+    end
+    openList({
+        { text = string.format("Colour - %s", colorLabel) },
+        { text = string.format("Finish - %s", finishLabel) },
+        { text = "Back" },
+    }, function(sel: number)
+        if sel == 1 then
+            openColorMenu(index, 1)
+        elseif sel == 2 then
+            openFinishMenu(index)
+        else
+            openPaintShop()
         end
     end)
 end
@@ -1785,7 +1804,7 @@ openPaintShop = function()
             hint("Buy a boat first, then Brian will paint her.", 4)
             return
         end
-        openColorMenu(index, 1)
+        openPaintKindMenu(index)
     end)
 end
 
