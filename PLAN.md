@@ -206,6 +206,15 @@ white icon that appears after driving) could not be lifted either — no blip na
 a sprite hash, and a blip handle is a 4-byte resource index, not a memory pointer. If a
 boat icon is wanted later, the player describes it and it gets baked like the sailboat.
 
+**v0.3.4 — repair & refuel (built 2026-12-22, pending field test):** two separate root-menu
+services, both aimed at the one hull out on the water. **Repair** reads her body + engine
+health (this build reports vehicle health as normalized 0.0–1.0 floats — the scale VISE's own
+`vehicle_helpers` reads) and puts both back to 1.0 via `SET_VEHICLE_FIXED` + the two health
+setters; **Refuel** fills the petrol tank (`SET_VEHICLE_PETROL_TANK_HEALTH`). Each menu shows
+the hull's live numbers before the work and logs before → after (plus the engine-running
+state). Deliberately two menus + two functions: a price can go on either later (tryBuy's
+spend/rollback pattern) without touching the other — free for now, like the shop.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -253,5 +262,10 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
+**v0.3.4 (built 2026-12-22, pending field test):** two separate free services — **Repair**
+(hull + engine back to 100%) and **Refuel** (tank filled) — aimed at the one boat out;
+each is its own menu, so a price can go on either later.
+
 Next candidates (the user's
-call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
+call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops,
+pricing for the repair/refuel services.

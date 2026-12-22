@@ -4,8 +4,8 @@ A native Ubuntu/Linux remake of the boat-shop / marina mod for GTA VI, running o
 [PengVIn](https://github.com/PengVIn) (the Linux mod loader) +
 [VISE](https://github.com/letilav0/VISE), game build **1.0.2.1**. Buy a boat from
 Brian's catalog, keep a fleet of up to five, recall a hull to the water, store it back
-at the marina, respray it in one of 61 colours or three finishes, and sell it for 45% of
-what it cost.
+at the marina, respray it in one of 61 colours or three finishes, sell it for 45% of
+what it cost, or have Brian repair and refuel the boat you have out.
 
 This is an **independent implementation** — 100% original Luau + Rust code. The boat
 catalog (model hashes, names, prices), marina coordinates, the 45% resale rate and the
@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.3.3 loaded ...`.
+`brians-marina: v0.3.4 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -67,6 +67,9 @@ See `pengvin/brians-marina/README.md` for the details.
    - **Respray** — **Paint a boat** in one of 61 colours or change its **finish** (gloss,
      metallic, matte metallic — free, like the original's shop), or **Scan appearance** to
      log what a hull is currently wearing.
+   - **Repair** — mend the boat you have **out**: her body and engine health go back to 100%.
+     The menu shows her live numbers first. Free for now.
+   - **Refuel** — fill the out boat's tank to the brim. Free for now.
    - **About** — version and credits.
 3. A recalled hull lands afloat at your saved water spot; board it and drive/sail off.
 
@@ -101,6 +104,11 @@ can be recalled again.
   re-fit the colour the boat was wearing, verify both, and if the colour does not come back
   the original type items go back on and the record rolls back. Finishes are stored per boat
   and re-applied on recall.
+- **Repair & refuel** aim at the one boat out on the water: repair restores body + engine
+  health (`SET_VEHICLE_FIXED` + the two health setters — this build reports vehicle health as
+  normalized 0.0–1.0 floats), refuel fills the petrol tank. Both show the hull's live numbers
+  in the menu and log before → after to `vise.log`. Each service is a separate menu, so either
+  can grow a price later without touching the other.
 - **Store** verifies the hull is really gone: the game never deletes a *mission entity*
   (the same marking that keeps your boat from despawning), so a hull that survives the
   delete chain is hidden under the map — out of sight and collision — rather than left
@@ -139,7 +147,7 @@ can be recalled again.
   and off land.
 - Respray covers **paint + finish** only. No livery/gear/interior shops, no phone app or dockmaster
   NPC (the original's NMVI UI has no Linux version); the scope is the core marina:
-  buy / fleet / recall / store / respray / sell.
+  buy / fleet / recall / store / respray / sell / repair / refuel.
 - Only the **marina** is marked on the map; a recalled boat carries no blip of her own. This
   build ships no boat blip sprite to borrow, and no native reads one back, so there is no
   boat tag to show.
