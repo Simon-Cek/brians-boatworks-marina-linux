@@ -1,14 +1,22 @@
--- Brian's Boatworks & Marina - Linux remake, v0.2.0 (M2: catalog + buying + fleet)
+-- Brian's Boatworks & Marina - Linux remake, v0.2.1 (M2: catalog + buying + fleet)
 -- The original mod (c) 2026 sjackp is Windows-only (DLL + ViceHook + NMVI UI); this is an
 -- independent Linux implementation for PengVIn + VISE. The boat catalog, prices, 45% resale
 -- rate and fleet-of-5 economy are inspired by the original; see PLAN.md for the roadmap.
 --
 -- M1 (done): map blip at the marina, interaction prompt at the hoist, menu.
--- M2 (this build): the 28-boat catalog, buying with cash, fleet of up to 5, persisted in
---   the player's save (vise.gameui.save_get/save_set - never the save files directly).
+-- M2 (this build): the 28-boat catalog, buying with cash, fleet of up to 5.
 -- M3: recall/store (spawning).  M4: selling at 45%.
+--
+-- Two VISE-build quirks this script works around (both with patterns proven by other mods):
+-- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
+--   game's list menu cannot show our own words directly. Words go in through
+--   vise.gameui.text_set under our own joaat hashes instead, and the menu rows are those
+--   hashes - the game looks the words up when it draws the list (bank-heist/vicehustling).
+-- * vise.gameui.save_get/save_set are "unavailable" in this build, so the fleet lives in
+--   vise.storage (the mod's own key-value store) instead - which is where the original mod
+--   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.0-m2-dbg1"
+local VERSION = "0.2.1-m2"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -21,7 +29,6 @@ local DOCK_SPRITE = 0x7d52716d -- BLIP_LOCATION_DOCK, the original's marina blip
 
 local MAX_FLEET = 5            -- the original's maxVessels
 local PAGE_SIZE = 10           -- boats per catalog page (menu holds 12 rows: + prev + next)
-local SAVE_NAME = "Brian's Marina Fleet"
 
 -- The 28 standard boats from the original's catalog (model hash, name, price), cheapest first.
 local CATALOG = {
@@ -119,62 +126,94 @@ local function setMoney(amount)
     return true
 end
 
--- ---------- fleet store (in the player's save, Jason's House pattern) ----------
-local seenGen, fleet = -1, {} -- fleet[i] = { model = "0x..", price = n, state = "s"|"a" }
-local function encodeFleet()
-    local lines = { "v1|" .. #fleet }
-    for _, b in ipairs(fleet) do
-        table.insert(lines, b.model .. "|" .. b.price .. "|" .. b.state)
+-- ---------- fleet store (vise.storage, the mod's own key-value store) ----------
+local fleet = {} -- fleet[i] = { model = "0x..", price = n, state = "s"|"a" }
+local function loadFleet()
+    local ok, stored = pcall(vise.storage.get, "fleet")
+    if not ok or type(stored) ~= "table" or stored.v ~= 1 or type(stored.boats) ~= "table" then
+        say("fleet: no stored fleet yet (starting empty)")
+        return
     end
-    return table.concat(lines, "\n")
-end
-local function decodeFleet(s)
-    local t, first = {}, true
-    for line in string.gmatch(s or "", "[^\n]+") do
-        if first then
-            first = false
-            if not string.match(line, "^v1|") then return nil end -- unknown version: leave it alone
-        else
-            local model, price, state = string.match(line, "^(0x%x+)|(%d+)|([sa])$")
-            if model then
-                table.insert(t, { model = model, price = tonumber(price), state = state })
-            end
+    fleet = {}
+    for _, b in ipairs(stored.boats) do
+        if type(b) == "table" and type(b.model) == "string" and type(b.price) == "number" then
+            table.insert(fleet, {
+                model = b.model, price = b.price,
+                state = if b.state == "a" then "a" else "s",
+            })
         end
     end
-    return t
-end
-local saveTried = false
-local function readSave()
-    local ok, a, b, c = pcall(vise.gameui.save_get, SAVE_NAME)
-    if not saveTried then
-        saveTried = true
-        say(string.format("save: save_get -> ok=%s a=%s b=%s c=%s",
-            tostring(ok), tostring(a), tostring(b), tostring(c)))
-    end
-    -- save_get returns (generation, payload), (generation, nil, "not_read"),
-    -- or (false, why); only a numeric generation means anything.
-    if not ok or type(a) ~= "number" then return end
-    local gen, payload = a, b
-    if gen == seenGen then return end
-    seenGen = gen
-    local f = decodeFleet(payload)
-    if f then
-        fleet = f
-        say(string.format("fleet: %d boat(s) loaded from the save (gen %d)", #fleet, gen))
-    elseif payload ~= nil and payload ~= "" then
-        say("fleet: unrecognized save data, starting empty (your data was left untouched)")
-    end
+    say(string.format("fleet: %d boat(s) loaded from mod storage", #fleet))
 end
 local function saveFleet()
-    local ok, setOk, why = pcall(vise.gameui.save_set, SAVE_NAME, seenGen, encodeFleet())
-    say("fleet: save_set " .. tostring(ok and setOk) ..
-        (why and (" (" .. tostring(why) .. ")") or ""))
-    return ok and setOk
+    local boats = {}
+    for _, b in ipairs(fleet) do
+        table.insert(boats, { model = b.model, price = b.price, state = b.state })
+    end
+    local ok, a = pcall(vise.storage.set, "fleet", { v = 1, boats = boats })
+    local good = ok and a ~= false
+    local extra = ""
+    if a ~= nil and a ~= true and a ~= false then extra = " (" .. tostring(a) .. ")" end
+    say("fleet: storage set " .. tostring(good) .. extra)
+    return good
 end
 local function catalogFor(model)
     for _, c in ipairs(CATALOG) do
         if c.model == model then return c end
     end
+end
+
+-- ---------- menu text (this VISE serves custom words by hash) ----------
+-- The game's list menu shows text labels; this build has no VISE::_SET_TEXT_LABEL, so each
+-- row's words are served under our own joaat hash via vise.gameui.text_set, and the menu
+-- rows are those hashes (the bank-heist/vicehustling pattern).
+local rowHashes = {} -- words -> hash | false (false = text_set refused for it)
+local function rowLabel(words: string): number?
+    local g = (vise :: any).gameui
+    if type(g) ~= "table" or type(g.text_set) ~= "function" then return nil end
+    local cached = rowHashes[words]
+    if cached ~= nil then
+        return if cached == false then nil else cached end
+    end
+    local oko, hash = pcall(vise.joaat, "marina_" .. words)
+    if not oko or type(hash) ~= "number" or hash <= 0 then
+        rowHashes[words] = false
+        return nil
+    end
+    local okt, set = pcall(g.text_set, hash, string.upper(words))
+    if not (okt and set ~= false and set ~= nil) then
+        say("menu: text_set refused for \"" .. words .. "\": " .. tostring(set))
+        rowHashes[words] = false
+        return nil
+    end
+    rowHashes[words] = hash
+    return hash
+end
+-- descs: { { text = words, enabled = boolean? }, ... } -> GameUI rows (hashes) or nil
+local function gameRows(descs: { { text: string, enabled: boolean? } }): { any }?
+    local rows = {}
+    for i, d in ipairs(descs) do
+        local h = rowLabel(d.text)
+        if h == nil then return nil end
+        rows[i] = if d.enabled == false then { text = h, enabled = false } else h
+    end
+    return rows
+end
+local function openList(descs: { { text: string, enabled: boolean? } },
+        on_select: (number) -> ())
+    if not okUI then
+        vise.log("brians-marina: the menu needs game_ui.luau from VISE's scripts/lib")
+        return false
+    end
+    local rows = gameRows(descs)
+    if rows == nil then
+        -- No served text in this build: fall back to plain words, which need the missing
+        -- VISE::_SET_TEXT_LABEL - the failure will be logged by GameUI.menu.
+        rows = descs
+    end
+    local ok, err = GameUI.menu(rows, { on_select = on_select })
+    if not ok then say("menu: " .. tostring(err)) end
+    return ok
 end
 
 -- ---------- menus ----------
@@ -212,94 +251,78 @@ end
 
 local function openBuyMenu(page)
     page = page or 1
-    local rows = {}
+    local descs = {}
     local first = (page - 1) * PAGE_SIZE + 1
     local last = math.min(first + PAGE_SIZE - 1, #CATALOG)
     for i = first, last do
         local b = CATALOG[i]
-        table.insert(rows, string.format("%s - %s", b.name, moneyText(b.price)))
+        table.insert(descs, { text = string.format("%s - %s", b.name, moneyText(b.price)) })
     end
-    table.insert(rows, { text = "Previous page", enabled = page > 1 })
-    table.insert(rows, { text = "Next page", enabled = last < #CATALOG })
-    local boatRows = last - first + 1 -- the nav rows sit right after the boat rows, whatever their count
-    local ok, err = GameUI.menu(rows, {
-        on_select = function(index: number)
-            if index <= boatRows then
-                local boat = CATALOG[first + index - 1]
-                local confirm = {
-                    string.format("Buy the %s for %s", boat.name, moneyText(boat.price)),
-                    "Back",
-                }
-                GameUI.menu(confirm, {
-                    on_select = function(choice: number)
-                        if choice == 1 then tryBuy(boat) else openBuyMenu(page) end
-                    end,
-                })
-            elseif index == boatRows + 1 and page > 1 then
-                openBuyMenu(page - 1)
-            elseif index == boatRows + 2 and last < #CATALOG then
-                openBuyMenu(page + 1)
-            end
-        end,
-    })
-    if not ok then say("buy menu: " .. tostring(err)) end
+    table.insert(descs, { text = "Previous page", enabled = page > 1 })
+    table.insert(descs, { text = "Next page", enabled = last < #CATALOG })
+    local boatRows = last - first + 1 -- the nav rows sit right after the boat rows
+    openList(descs, function(index: number)
+        if index <= boatRows then
+            local boat = CATALOG[first + index - 1]
+            openList({
+                { text = string.format("Buy the %s for %s", boat.name, moneyText(boat.price)) },
+                { text = "Back" },
+            }, function(choice: number)
+                if choice == 1 then tryBuy(boat) else openBuyMenu(page) end
+            end)
+        elseif index == boatRows + 1 and page > 1 then
+            openBuyMenu(page - 1)
+        elseif index == boatRows + 2 and last < #CATALOG then
+            openBuyMenu(page + 1)
+        end
+    end)
 end
 
 local function openFleetMenu()
-    local rows = {}
+    local descs = {}
     for i, b in ipairs(fleet) do
         local c = catalogFor(b.model)
         local name = c and c.name or ("Boat " .. i)
         local state = if b.state == "a" then "out on the water" else "stored"
-        table.insert(rows, string.format("%s - %s - %s", name, moneyText(b.price), state))
+        table.insert(descs, { text = string.format("%s - %s - %s", name, moneyText(b.price), state) })
     end
-    if #rows == 0 then
-        table.insert(rows, "No boats yet - buy one from Brian!")
+    if #descs == 0 then
+        table.insert(descs, { text = "No boats yet - buy one from Brian!" })
     end
-    local ok, err = GameUI.menu(rows, {
-        on_select = function(index: number)
-            local b = fleet[index]
-            if b then
-                local c = catalogFor(b.model)
-                hint(string.format("The %s is waiting at the marina. Recalling it arrives in M3.",
-                    c and c.name or "boat"), 4)
-            else
-                hint("Brian takes good care of empty docks. See you at the buy menu!", 4)
-            end
-        end,
-    })
-    if not ok then say("fleet menu: " .. tostring(err)) end
+    openList(descs, function(index: number)
+        local b = fleet[index]
+        if b then
+            local c = catalogFor(b.model)
+            hint(string.format("The %s is waiting at the marina. Recalling it arrives in M3.",
+                c and c.name or "boat"), 4)
+        else
+            hint("Brian takes good care of empty docks. See you at the buy menu!", 4)
+        end
+    end)
 end
 
 local function openRoot()
     say("menu: opened at the hoist")
-    if not okUI then
-        vise.log("brians-marina: the menu needs game_ui.luau from VISE's scripts/lib")
-        return
-    end
-    local rows = {
-        "Buy a boat",
-        string.format("My fleet (%d/%d)", #fleet, MAX_FLEET),
-        "Recall a boat (M3, soon)",
-        "Store a boat (M3, soon)",
-        "Sell a boat (M4, soon)",
-        "About",
+    local descs = {
+        { text = "Buy a boat" },
+        { text = string.format("My fleet (%d/%d)", #fleet, MAX_FLEET) },
+        { text = "Recall a boat (M3, soon)" },
+        { text = "Store a boat (M3, soon)" },
+        { text = "Sell a boat (M4, soon)" },
+        { text = "About" },
     }
-    local ok, err = GameUI.menu(rows, {
-        on_select = function(index: number)
-            if index == 1 then
-                openBuyMenu(1)
-            elseif index == 2 then
-                openFleetMenu()
-            elseif index == 6 then
-                hint("Linux remake v" .. VERSION .. ". Catalog and buying are in; recall, store and " ..
-                    "the sale arrive in M3-M4. Original mod (c) sjackp.", 8)
-            else
-                hint(rows[index] .. " is not in this milestone yet.", 4)
-            end
-        end,
-    })
-    if not ok then say("menu: " .. tostring(err)) end
+    openList(descs, function(index: number)
+        if index == 1 then
+            openBuyMenu(1)
+        elseif index == 2 then
+            openFleetMenu()
+        elseif index == 6 then
+            hint("Linux remake v" .. VERSION .. ". Catalog and buying are in; recall, store and " ..
+                "the sale arrive in M3-M4. Original mod (c) sjackp.", 8)
+        else
+            hint(descs[index].text .. " is not in this milestone yet.", 4)
+        end
+    end)
 end
 
 -- ---------- prompt + tick ----------
@@ -314,6 +337,7 @@ local function dropPrompt()
 end
 
 local toldCash = false
+loadFleet()
 say("v" .. VERSION .. " loaded (M2: catalog + buying + fleet). GameUI " ..
     (okUI and "found" or "NOT found (blip/menu need scripts/lib/game_ui.luau)"))
 
@@ -326,8 +350,7 @@ vise.on_tick(function(_dt: number)
     if not ENABLED then return end
     if okUI then GameUI.update() end
     if not blipDone then makeBlip() end
-    readSave()
-    if not toldCash and seenGen ~= -1 then
+    if not toldCash then
         toldCash = true
         local cash = getMoney()
         if cash then say("cash on hand: " .. moneyText(cash)) end
@@ -337,7 +360,7 @@ vise.on_tick(function(_dt: number)
     if not x then return end
     local dx, dy = x - MARINA_X, y - MARINA_Y
     local dist = math.sqrt(dx * dx + dy * dy)
-    -- dbg1: position/prompt state every 2 s, so a missing prompt is diagnosable from the log
+    -- dbg: position/prompt state every 2 s, so a missing prompt is diagnosable from the log
     dbgT += _dt
     if dbgT >= 2.0 then
         dbgT = 0.0

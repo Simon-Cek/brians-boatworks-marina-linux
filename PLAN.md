@@ -67,9 +67,13 @@ marina experience* the way Linux mods here actually work.
 7. **Store** — near the marina with one of your boats nearby (or in it):
    delete the entity, keep the record as *stored*.
 8. **Sell** — sell a stored boat for 45% of what it cost; confirmation flow.
-9. **Persistence** — fleet stored **in the player's save** via
-   `vise.gameui.save_get/save_set` (the same per-save mechanism Jason's House
-   uses; never touches save files directly).
+9. **Persistence** — fleet stored in `vise.storage`, the mod's own key-value
+   store (leonida/body_prop pattern). *Revision after M2 testing:* the plan
+   originally said the player's save via `vise.gameui.save_get/save_set`, but
+   that bridge is `unavailable` in the installed VISE build; `vise.storage`
+   persists across sessions and is also where the original mod kept boat data
+   (files under `%LOCALAPPDATA%`, not the save file). Save files are never
+   touched directly either way.
 10. **Safety** — only acts in free roam near the marina; cleans up its own
     entities on mod unload; idempotent reloads.
 
@@ -110,7 +114,9 @@ brians_marina.luau  (single script, ~500-700 lines)
 ├── state machine   -- menu: root → buy(page) → fleet → recall/store/sell
 ├── tick loop       -- distance-to-marina → prompt on/off; spawn-queue phases
 │                      (request → find → settle → ready, leonida pattern)
-├── fleet store     -- encode/decode with generation counter (Jason's House pattern)
+├── fleet store     -- vise.storage key-value ("fleet", { v = 1, boats = {...} })
+├── menu text       -- vise.gameui.text_set under joaat("marina_"..words) hashes;
+│                      menu rows are the hashes (this VISE lacks VISE::_SET_TEXT_LABEL)
 └── money helpers   -- get/deduct/credit + insufficient-funds guard
 ```
 
@@ -120,18 +126,16 @@ brians_marina.luau  (single script, ~500-700 lines)
 - **No save-file surgery**: everything goes through `vise.gameui.save_get/set`.
 - Live-reloadable: VISE reloads scripts on change; `vise.log` for diagnostics.
 
-### Save data format (per-save, one record)
+### Fleet data format (vise.storage, one record)
 
 ```
-key:   "Brian's Marina Fleet"
-value: "v<gen>|<n>|<model16>|<price>,<state>|<model16>|<price>,<state>|..."
-       state ∈ {stored}   (active boats are reconstructed by matching
-       world entities by model on load; simplest: everything stored,
-       recall re-spawns — decided in M3)
+key:   "fleet"
+value: { v = 1, boats = { { model = "0x..", price = n, state = "s"|"a" }, ... } }
 ```
 
-Generation counter + version prefix, same robustness rules as Jason's House
-(unknown versions ignored, never overwrite foreign data).
+Versioned; unknown shapes are ignored, never overwrite foreign data. Active
+boats are reconstructed by matching world entities by model on load (decided
+in M3); everything starts `stored`.
 
 ## 6. Repository layout
 
@@ -175,7 +179,8 @@ Later (your call): respray, unique-preset variants, dockmaster NPC, phone icon.
 | `PED::SET_PED_MONEY` may be gated in this build | Verify in M2 first thing; fallback: game databinding money natives (more complex, still in profile) |
 | Game list menu limited to 12 rows | Pagination (catalog page size 11 + "Next page") |
 | Boat spawns tilted/sinking | leonida settle pattern: wait ~0.7 s, `SET_VEHICLE_ON_GROUND_PROPERLY`, re-check |
-| Save-edit conflicts | Generation counter + version prefix (Jason's House pattern); we never write save files directly |
+| Save-edit conflicts | N/A after the M2 revision: the fleet lives in `vise.storage`, not the save; we never write save files at all |
+| Menu text | This VISE build lacks `VISE::_SET_TEXT_LABEL` (profile has no `hooks.text_labels`), so `GameUI.menu` string rows fail; words are served via `vise.gameui.text_set` under joaat hashes and rows are passed as hashes (bank-heist/vicehustling pattern) |
 | Original is all-rights-reserved | We write 100% original Luau code; only *facts* (model hashes, names, prices, coords) are carried over, with credit in README (§9) |
 
 ## 9. Credits & licensing
