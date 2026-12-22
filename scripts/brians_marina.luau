@@ -11,6 +11,50 @@
 --   enumeration -> mark it a mission entity so the game keeps it.
 -- M4 (done): sell a stored boat for 45% of what it cost (with a confirmation); a boat
 --   destroyed while out returns to storage; prompt/blip/fleet are cleaned up on mod unload.
+-- Fix (0.1.1): recall only re-links a hull that is a mission entity (one WE spawned), so an
+--   ambient boat of the same model parked near the dock is no longer mistaken for yours and
+--   swallowing the recall (seen 2026-12-22 with an S23 CCS at the hoist).
+-- 0.2.0: the respray shop. The 2026-12-22 appearance scan proved the original mod's paint-item
+--   hashes are live in this build (the scanned hull read back the "White" swatch slot-for-slot),
+--   so the shop fits those 61 named swatches through the equipment system - remove the old paint
+--   item, fit the new one, read back to verify - free of charge like the original's shop. The
+--   choice is stored per boat and re-applied whenever she is recalled.
+-- 0.2.1: three field-test fixes (2026-12-22):
+--   * respray verification is now a polling job (up to 10 s) instead of an immediate read-back -
+--     fitting items is asynchronous, so the old check falsely reported "channel 1 did not take"
+--     on a live boat. Out boats are painted live; stored boats queue the colour for next recall.
+--   * recall lands the hull in WATER: the marina slip when at the marina, otherwise 8 m beside
+--     the player with afloat verification and up to 4 fallback spots (a blind 4 m offset dropped
+--     her on the dock / on land).
+--   * re-linking an old hull now teleports it to the player - a re-link used to report success
+--     while the boat was still out in the water where it drifted.
+-- 0.2.2: the store fix (2026-12-22: "store said it worked but the boat was still there"):
+--   * storing is now a verified job: DELETE_VEHICLE's buffer-zeroing is only a dispatch signal,
+--     so the script polls DOES_ENTITY_EXIST and escalates DELETE_ENTITY -> deferred delete; a
+--     hull that survives all of them goes back to "out" with an honest message instead of being
+--     forgotten. The fleet record keeps the hull until it is PROVEN gone, so a standing hull can
+--     never become an untracked orphan again.
+--   * hull identity now logs as bare 8-hex digits: vise.log drops lines carrying "=xxxxxxxx"
+--     tags too (every store/recall line with one went missing), while bare hex passes.
+--   * recall logs how many same-model mission hulls are already out (twin/orphan diagnostic).
+-- 0.2.3: the store, for real this time (2026-12-22: v0.2.2's escalation still left the boat
+--   standing - it survived DELETE_VEHICLE, DELETE_ENTITY and the deferred delete alike):
+--   * root cause, proven by vise-trailer's source: the game only deletes what the calling
+--     script owns, and a MISSION entity is one it never clears. Our own "keep it for the
+--     player" marking is what makes the boat undeletable.
+--   * store now mirrors vise-trailer: fire the delete chain, check DOES_ENTITY_EXIST, retry
+--     the whole chain up to 4 times, and if the game still keeps her, hide her under the map
+--     (invisible, no collision, frozen at z=-150, deferred delete + release) so "stored" is
+--     true where it matters - she is gone from the world.
+--   * hull identity finally reaches the log: handles are 16 RAW bytes and vise.log drops any
+--     line carrying them, so hullTag now renders them as 0x-prefixed hex text (printable,
+--     filter-safe) - every store/recall line names its hull at last.
+-- 0.2.4: store is quick again (2026-12-22: it worked, but took ~10 s). The retry loop was the
+--   delay: five straight passes all answered "deferred" and the boat stood every time, because
+--   the game never deletes a mission entity - so retrying could never help. Now: one delete
+--   pass, a 1.5 s grace for a queued delete to land, then straight to the hide. A boat that can
+--   be deleted is still confirmed gone inside the pass (or within a tick or two); one that the
+--   game keeps is hidden under the map in ~1.5 s instead of ~10.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -21,7 +65,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.1.0"
+local VERSION = "0.2.4"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -45,9 +89,10 @@ local function resaleOf(price)
     return math.floor(price * RESALE_PERCENT / 100)
 end
 
--- Last-resort recall spot only (used if the player ped can't be read): the water slip just west
--- of the hoist. Normally a recall drops the hull right next to the player (see getRecallSpot),
--- because the game only streams vehicles in near the player - a distant spot never materialises.
+-- The marina slip just west of the hoist: the recall spot when the player is at the marina,
+-- and the last-resort spot if the player ped can't be read. Away from the marina a recall
+-- drops the hull 8 m beside the player and verifies she floats (see getRecallSpot), because
+-- the game only streams vehicles in near the player - a distant spot never materialises.
 local RECALL_X, RECALL_Y, RECALL_Z = -2549.0, -5792.5, 1.0
 local RECALL_HEADING = 0.0     -- radians; 0 for now, the hull floats and is steered once aboard
 local MODEL_LOAD_TIMEOUT = 15.0  -- seconds to wait for the model before giving up
@@ -85,6 +130,87 @@ local CATALOG = {
     { model = "0x7929BE798B1D0469", name = "CB69", price = 350000 },
     { model = "0x253F459366E7DC59", name = "Dibnah", price = 600000 },
     { model = "0x13BE53D008CE965F", name = "Yakuruna", price = 750000 },
+}
+
+-- The respray palette: 61 named colours from the original mod's src/PaintPalette.inc (game facts;
+-- © sjackp). Each swatch is six equipment item hashes for the six paint slots below - three
+-- colour/specular channel pairs. The 2026-12-22 scan proved these are the hashes this build's
+-- boats actually wear (the scanned S23 CCS read back the "White" swatch slot-for-slot).
+local PAINT_SLOTS = { 0xFDB508CB, 0xACE68306, 0x96853611, 0x7F520968, 0x5A3D8325, 0x05271C29 }
+local PAINT_NAMES = {
+   "White", "Pure White", "Alpine White", "Frost White", "Brilliant Silver", "Silver",
+   "Blue Silver", "Dark Silver", "Shadow Silver", "Midnight Silver", "Ash Grey", "Smoke Grey",
+   "Steel Grey", "Harbor Grey", "Iron Grey", "Anthracite Grey", "Graphite Black",
+   "Black Steel", "Black", "Pure Black", "Black Red", "Maroon", "Cabernet Red", "Garnet Red",
+   "Dark Red", "Plum Red", "Red", "Formula Red", "Bright Red", "Torino Red", "Lava Red",
+   "Worn Red", "Desert Red", "Orange", "Amber Orange", "Champagne", "Honey Yellow",
+   "Taxi Yellow", "Race Yellow", "Lemon Yellow", "Lime", "Lime Green", "Sea Green",
+   "Util Green", "Hunter Green", "Forest Green", "Dark Green", "Moss Brown", "Surf Blue",
+   "Ultra Blue", "Harbor Blue", "Spinnaker Blue", "Nautical Blue", "Steel Blue", "Blue",
+   "Dark Blue", "Galaxy Blue", "Midnight Blue", "Black Blue", "Black Purple", "Dark Magenta",
+}
+local PAINT_SWATCHES = {
+    { 0x7607D92B, 0xBEECEB6E, 0x9F1B818E, 0xE2C8C412, 0x87DF3C39, 0x1363BEE4 }, -- White
+    { 0xBF536A49, 0x1BAB7252, 0x5FA909BF, 0xAC499A0A, 0xFDCFC205, 0xBA1CCE2D }, -- Pure White
+    { 0x2C0A4902, 0x34B657CC, 0xFFB3CAF8, 0x17E09272, 0x1C820C0E, 0xCB142770 }, -- Alpine White
+    { 0x0EA55BBC, 0x9F9E57F6, 0xA9B1BC70, 0x9697DDF0, 0xDEB43B7A, 0xEF6569B4 }, -- Frost White
+    { 0xD25216A1, 0x2F74F687, 0x7B8AA18D, 0xF696B474, 0xE3F289F1, 0x594AB95E }, -- Brilliant Silver
+    { 0x0CE57BBB, 0x1AF1C903, 0xB2FCA22A, 0x4B605C33, 0x0A73BFCD, 0xBFB6428E }, -- Silver
+    { 0xF67DC2A7, 0x0B03BEDF, 0xD13108FD, 0x856012DE, 0x5AA3E82D, 0xBB1269A0 }, -- Blue Silver
+    { 0x40E49872, 0x4CB8E974, 0xE4B635F4, 0xF657CEB6, 0x5E36B700, 0x26BA6B96 }, -- Dark Silver
+    { 0x3F8F0105, 0xBDA1BEB5, 0x3472E716, 0x49766C84, 0x274D825E, 0x8A345893 }, -- Shadow Silver
+    { 0x8816E209, 0x697B5005, 0xA38AB2C4, 0xC7F00C39, 0xB833A393, 0x65AB52BA }, -- Midnight Silver
+    { 0x2FF78DFF, 0xFD590C78, 0x2060036F, 0xF23301AF, 0x852D4730, 0x27BC8518 }, -- Ash Grey
+    { 0x2F0DE63E, 0x9B09BF50, 0xB265C5D6, 0x8BF04C5F, 0x1124481A, 0x1DF161F5 }, -- Smoke Grey
+    { 0x654EB661, 0x43549B06, 0x201D1CB3, 0x9ED12E4B, 0xA0964AEA, 0xE2D87E86 }, -- Steel Grey
+    { 0xE99C8FA2, 0x9C6EA4FB, 0x0556A130, 0xA2736A85, 0xDDAC12BF, 0x86D288DE }, -- Harbor Grey
+    { 0xE327842A, 0x9AF478BB, 0x970C0351, 0x3C2F1349, 0x3F090650, 0x6AF93FBF }, -- Iron Grey
+    { 0x5298EAE0, 0xCF249D8E, 0xE2EFAE02, 0xC0158197, 0x96A6407D, 0x13408EEC }, -- Anthracite Grey
+    { 0xAA45A056, 0x812FF3FE, 0xE5F0CDEF, 0xF61E7BB8, 0xD892273A, 0xBCAE8FE5 }, -- Graphite Black
+    { 0x311C7357, 0xC922F5E4, 0xB9B93E06, 0x6357FD6E, 0xF2502DA4, 0xEC044FF9 }, -- Black Steel
+    { 0xCD483452, 0xD063CED8, 0x7D72166D, 0x26C65390, 0x82B443E2, 0xD9359958 }, -- Black
+    { 0x7EDEED60, 0xFCCB5EA3, 0xF4C66348, 0x7256CBC1, 0x5ABD7FEF, 0xC034E258 }, -- Pure Black
+    { 0xF0C0647B, 0x09466243, 0x16A70A81, 0xE055F681, 0x02838CD6, 0x3D440475 }, -- Black Red
+    { 0x4D51534E, 0x61D38228, 0x23C534C5, 0x9F59EB22, 0x4531479E, 0xE6867907 }, -- Maroon
+    { 0xCB39DD49, 0x5EAC04DF, 0x684F6C3F, 0x530B4052, 0x62374E6E, 0xBCD8DC59 }, -- Cabernet Red
+    { 0x0853D6E9, 0xE617BAB7, 0x3FDAE19E, 0xA5A2D39D, 0x81359947, 0x39C1842E }, -- Garnet Red
+    { 0xA50A3F46, 0x129B7E42, 0x1116FBEB, 0x05FE88E0, 0xE299A819, 0x83A3E3ED }, -- Dark Red
+    { 0xBF01EB6E, 0x426518ED, 0x91282967, 0xC6434FE7, 0x745F439D, 0xDBF222C8 }, -- Plum Red
+    { 0x3FAFF71E, 0xA6956BE9, 0xA0789AD9, 0x42F101AF, 0x38E0F8B0, 0x78800DD8 }, -- Red
+    { 0x3FEFF3E4, 0x81B0A905, 0x3B9EEA1D, 0x6F8448C8, 0xFB63DEDA, 0x8441DFB6 }, -- Formula Red
+    { 0x28FCA27B, 0x846CAE06, 0x7F7B63BB, 0x287C4416, 0x1207B54A, 0xCFE696C5 }, -- Bright Red
+    { 0x5A7E41DE, 0x7BC4F880, 0x4F348581, 0xCB9033BE, 0x8B991087, 0xBAD0B06E }, -- Torino Red
+    { 0x4AB71456, 0x52B87144, 0x6DEE263B, 0xB5BD6B32, 0xC451444E, 0xF54092FD }, -- Lava Red
+    { 0x8BA3A6CD, 0x3A3D9097, 0x90E342B5, 0x3F49726E, 0x9C2BC85C, 0xACBFC38F }, -- Worn Red
+    { 0x4C5CEA23, 0x2ECB494E, 0x38DEF21F, 0x3500C828, 0xB0AD97FD, 0x16A7A9D7 }, -- Desert Red
+    { 0xF8CAE7EC, 0x464742C8, 0x8BBA92CC, 0x0C914BFA, 0x87357A6E, 0x2B8CB07F }, -- Orange
+    { 0x43CA0FE7, 0xF9C151ED, 0x3C030F90, 0xB1D09F25, 0x75A27B4B, 0x5B0F9AA0 }, -- Amber Orange
+    { 0x6E9EBE7F, 0x300AD2B8, 0x0C5512CA, 0xA3A9BD49, 0xCFFD2D3E, 0x8E523525 }, -- Champagne
+    { 0x1C5BBF5A, 0x41CD6964, 0x216A0015, 0x6C5B0928, 0x7F99B298, 0x886C594C }, -- Honey Yellow
+    { 0x79B22037, 0xEC303B62, 0xFAA46813, 0x16BFFA1C, 0x6F3318E6, 0xAB597D7D }, -- Taxi Yellow
+    { 0x4177F85D, 0xD6DEA63D, 0xA02C4799, 0x64CBBE69, 0xF290DA18, 0x86D9CD41 }, -- Race Yellow
+    { 0x176C8ED0, 0xFA74A976, 0xCD3686B9, 0xB919A747, 0x9ED03393, 0xC4619685 }, -- Lemon Yellow
+    { 0x191948E6, 0x939111CD, 0x642D30A9, 0xDC0EB309, 0xC3F51C6F, 0xC924C733 }, -- Lime
+    { 0x0237F55A, 0x0CD78526, 0xC219BCB6, 0x42E567E1, 0xA08E7A7C, 0xAA296706 }, -- Lime Green
+    { 0x4B777CAE, 0x9ACAEBFF, 0xE4C98211, 0x8965B907, 0x5FE0CDCE, 0x4ACDCE9A }, -- Sea Green
+    { 0x27E2751E, 0xFA32FBD9, 0x87BAF20E, 0x1EAD3015, 0xCDE870D6, 0x969A8E0E }, -- Util Green
+    { 0xE57D2029, 0x3C8E18E3, 0x1058F856, 0x66DB9690, 0xFBDEE690, 0xED0E1D50 }, -- Hunter Green
+    { 0x77744027, 0x8012B2BE, 0xDF14A1C3, 0x34D82C24, 0x5BE9D4E7, 0xD5E3B73D }, -- Forest Green
+    { 0x13AC6127, 0xD5B777EE, 0xED4073A9, 0x42E40E5A, 0x6E0A9B3E, 0xD14A4D49 }, -- Dark Green
+    { 0x685311DE, 0x760E1291, 0x6E8D1A1A, 0x331EC7A1, 0x56A31AB5, 0x1B71114D }, -- Moss Brown
+    { 0x7F3586B2, 0x5F672AAD, 0x59208C6F, 0xF8531603, 0x5BA793F6, 0x60CBD3D8 }, -- Surf Blue
+    { 0x6DD1E799, 0x9C017686, 0xD6EB51EA, 0xAFAED23A, 0x781FD6F7, 0x7264DC13 }, -- Ultra Blue
+    { 0x82E4A48E, 0x9390DC84, 0x243D892F, 0x28E9AF9E, 0xB75E9F29, 0xA4EACF8C }, -- Harbor Blue
+    { 0xF2FCE65A, 0x42C71996, 0x7999E0FF, 0x2193AFD6, 0x4A253578, 0x44611986 }, -- Spinnaker Blue
+    { 0x4442482F, 0x4B263371, 0xC17FA3F7, 0x9B6ABCE7, 0x30CEEA4B, 0x17B1847B }, -- Nautical Blue
+    { 0xA3397BA1, 0xA84D288A, 0x70FB1252, 0xB504291B, 0x49208BA3, 0xF9B5031C }, -- Steel Blue
+    { 0x0A5CB938, 0x30908D50, 0x8D44CC25, 0x5CE2F2B5, 0x7B7C44A6, 0x9F7134DA }, -- Blue
+    { 0xE0CE7BEB, 0x50F2A24C, 0xC0AD5BB4, 0x5ACC8309, 0xEC664350, 0x80441F8C }, -- Dark Blue
+    { 0xFD191627, 0x31E8A225, 0x613143F7, 0xE84EF5A2, 0x26835ADB, 0xA8C6FD11 }, -- Galaxy Blue
+    { 0x88A79028, 0x607B25C1, 0xB32EB152, 0x7F85DF28, 0x9EB2F2A2, 0x06D9FD9F }, -- Midnight Blue
+    { 0xDE15D170, 0x5C32A908, 0x483C3B03, 0x71B0FA37, 0x65AE9FF8, 0x30546A85 }, -- Black Blue
+    { 0xEE0CEF10, 0xCD08AF46, 0xC2106162, 0x4743BAEC, 0xF1E9828F, 0xCF2BF0D9 }, -- Black Purple
+    { 0xA9D2D2CE, 0xDE08F6EB, 0x902B822D, 0x1ECD46E1, 0xFDAAD867, 0x6D4AF24B }, -- Dark Magenta
 }
 
 local queue = {}
@@ -197,7 +323,11 @@ local function loadFleet()
         if type(b) == "table" and type(b.model) == "string" and type(b.price) == "number" then
             local st = "s"
             if b.state == "a" then st = "a" end
-            table.insert(fleet, { model = b.model, price = b.price, state = st })
+            local paint = nil
+            if type(b.paint) == "number" and b.paint >= 1 and b.paint <= #PAINT_SWATCHES then
+                paint = math.floor(b.paint)
+            end
+            table.insert(fleet, { model = b.model, price = b.price, state = st, paint = paint })
         end
     end
     say(string.format("fleet: %d boat(s) loaded from mod storage", #fleet))
@@ -205,7 +335,7 @@ end
 local function saveFleet()
     local boats = {}
     for _, b in ipairs(fleet) do
-        table.insert(boats, { model = b.model, price = b.price, state = b.state })
+        table.insert(boats, { model = b.model, price = b.price, state = b.state, paint = b.paint })
     end
     local ok, a = pcall(vise.storage.set, "fleet", { v = 1, boats = boats })
     local good = ok and a ~= false
@@ -221,25 +351,54 @@ local function catalogFor(model)
 end
 
 -- ---------- M3: where a recalled boat lands ----------
--- Right next to the player. The game only streams vehicles in near the player, so a distant
--- spawn (the marina slip, or a saved spot across town) never materialises - leonida's showroom
--- works because its spot is where the player stands. So the hull is dropped a few metres in
--- front of them, on whatever solid ground they are standing on. To put a boat "somewhere",
--- stand there and recall it.
+-- Near the player (the game only streams vehicles nearby), but in WATER: a 4 m offset in front
+-- dropped her on the dock (2026-12-22). At the marina she lands on the known water slip west of
+-- the hoist; away from it we ring the player and let the spawn verify she floats, retrying on
+-- the next spot if she did not. To put a boat "somewhere", stand there and recall it.
 local function getRecallSpot()
-    local ped = me()
-    if ped then
-        local ok, x, y, z = pcall(vise.native.call,
-            "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", ped, 4.0, 0.0, 1.0)
-        if ok and x then
-            return x, y, z, "right next to you"
+    local px, py, pz = myPos()
+    if not px then return RECALL_X, RECALL_Y, RECALL_Z, "the marina slip" end
+    local dx, dy = px - MARINA_X, py - MARINA_Y
+    if dx * dx + dy * dy <= 35.0 * 35.0 then
+        return RECALL_X, RECALL_Y, RECALL_Z, "the marina slip"
+    end
+    return px + 8.0, py, pz + 1.0, "right next to you"
+end
+
+-- Extra spots to try (in order) if the first one turns out not to float: a ring of 10 m
+-- offsets around the player.
+local function recallFallbackSpots(px, py, pz)
+    local spots = {}
+    local dirs = { { 0.0, 1.0 }, { -1.0, 0.0 }, { 0.0, -1.0 }, { 1.0, 0.0 } }
+    for _, d in ipairs(dirs) do
+        table.insert(spots, { px + d[1] * 10.0, py + d[2] * 10.0, pz + 1.0 })
+    end
+    return spots
+end
+
+-- Teleport a hull to (x, y, z) - used when re-linking a boat that drifted away from the player.
+-- Returns true when the game reports her at the new spot afterwards.
+local function moveHullTo(h, x, y, z)
+    local sigs = { { "h,v3,b,b,b->", true, false, false }, { "h,v3,b,b,b,f32->", true, false, false, 0.0 } }
+    for _, row in ipairs(sigs) do
+        local sig, b3, b4, b5, f = row[1], row[2], row[3], row[4], row[5]
+        local ok, err
+        if f ~= nil then
+            ok, err = pcall(vise.native.call, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET", sig, h, x, y, z, b3, b4, b5, f)
+        else
+            ok, err = pcall(vise.native.call, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET", sig, h, x, y, z, b3, b4, b5)
+        end
+        if ok then
+            local okc, hx, hy, hz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", h, true)
+            if okc and hx and math.abs(hx - x) < 3.0 and math.abs(hy - y) < 3.0 and math.abs(hz - z) < 3.0 then
+                say("move: hull placed via " .. sig)
+                return true
+            end
+        else
+            say("move: " .. sig .. " failed: " .. tostring(err))
         end
     end
-    local x, y, z = myPos()
-    if x then
-        return x, y, z + 1.0, "where you stand"
-    end
-    return RECALL_X, RECALL_Y, RECALL_Z, "the marina slip"
+    return false
 end
 
 -- ---------- M3: entities, spawning, recall/store ----------
@@ -257,6 +416,96 @@ local function entityExists(h)
     if not handleValid(h) then return false end
     local ok, exists = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", h)
     return ok and exists == true
+end
+-- Ownership test: hulls we spawn are marked mission entities, ambient traffic is not. Used to
+-- keep recall from "re-linking" to a same-model boat that isn't yours (2026-12-22 bug).
+local function isMissionEntity(h)
+    if not handleValid(h) then return false end
+    local ok, m = pcall(vise.native.call, "ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", h)
+    return ok and m == true
+end
+-- VISE entity handles are 16 RAW bytes (little-endian), mostly non-printable, and vise.log
+-- silently drops any line carrying them - raw, "=prefixed", or bare-byte sliced (seen
+-- 2026-12-22: every log line with a handle went missing, while printable text passes). So a
+-- hull's identity goes into the log as hex TEXT (the debug_inspect handle_to_hex pattern):
+-- the first 8 bytes as 0x-prefixed hex, which is printable and survives the filter.
+local function hullTag(h)
+    if type(h) ~= "string" or #h == 0 then return "nil" end
+    local n = math.min(#h, 8)
+    local parts = table.create(n)
+    for i = 1, n do
+        parts[i] = string.format("%02X", string.byte(h, i))
+    end
+    return "0x" .. table.concat(parts)
+end
+
+-- ---------- respray core (equipment paint, the original mod's system) ----------
+-- A swatch is six item hashes for the six paint slots (three colour/specular channel pairs).
+-- Fitting follows the original's Paint.h fit(): take the old item off the slot, then fit the
+-- new one. The 2026-12-22 scan proved these slots/hashes are the ones this build uses.
+-- The item currently fitted in a paint slot (u32 hash), or nil when the slot is empty.
+local function paintSlotItem(veh, slot)
+    local item, err = call("VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE", "h,u32->u32", veh, slot)
+    if err ~= nil or type(item) ~= "number" then return nil end
+    if item == 0 or item == 4294967295 then return nil end
+    return item
+end
+
+-- ---------- live paint (fit, then verify over a few ticks) ----------
+-- Fitting items is asynchronous in this game: the original mod waited for each requested item
+-- before touching another slot, and a read-back straight after the fit lies (2026-12-22: a live
+-- respray reported "channel 1 did not take" while the game was still applying it). So after
+-- fitting we poll the six slots and only then report whether the colour took.
+local paintJob = nil -- { veh, idx, name, wait } while a respray is being verified
+
+local function paintAllMatch(veh, idx)
+    local sw = PAINT_SWATCHES[idx]
+    if not sw then return false end
+    for i = 1, 6 do
+        if paintSlotItem(veh, PAINT_SLOTS[i]) ~= sw[i] then return false end
+    end
+    return true
+end
+
+-- Fit swatch `idx` onto the boat's paint slots (remove the old item, fit the new one) and start
+-- verifying it on the following ticks.
+local function startPaint(veh, idx, name, refit)
+    if not PAINT_SWATCHES[idx] then return end
+    if refit then
+        local sw = PAINT_SWATCHES[idx]
+        for i = 1, 6 do
+            local old = paintSlotItem(veh, PAINT_SLOTS[i])
+            if old ~= sw[i] then
+                if old then call("VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", "h,u32->", veh, old) end
+                call("VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE", "h,u32,b->", veh, sw[i], false)
+            end
+        end
+    end
+    paintJob = { veh = veh, idx = idx, name = name, wait = 0.0 }
+    say(string.format("respray: laying %s on the %s (swatch %d), verifying...", PAINT_NAMES[idx], name, idx))
+end
+
+local function tickPaint(_dt: number)
+    local j = paintJob
+    if not j then return end
+    j.wait += _dt
+    if not entityExists(j.veh) then
+        paintJob = nil
+        say(string.format("respray: the %s went away mid-respray - the colour is saved for her next recall", j.name))
+        hint(string.format("The %s went away - the colour is saved for her next recall.", j.name), 5)
+        return
+    end
+    if paintAllMatch(j.veh, j.idx) then
+        paintJob = nil
+        say(string.format("respray: the %s is now %s (swatch %d)", j.name, PAINT_NAMES[j.idx], j.idx))
+        hint(string.format("The %s is now in %s. Looking sharp.", j.name, PAINT_NAMES[j.idx]), 5)
+        return
+    end
+    if j.wait > 10.0 then
+        paintJob = nil
+        say(string.format("respray: the %s could not take %s (swatch %d): it never showed up", j.name, PAINT_NAMES[j.idx], j.idx))
+        hint(string.format("The %s refused that paint - the game never showed it.", j.name), 6)
+    end
 end
 local function inWater(h)
     if not handleValid(h) then return nil end
@@ -337,26 +586,87 @@ local function findHull(model, x, y, z, radius, exclude)
     end
     return best
 end
--- leonida's delete chain: mission-entity, then DELETE_VEHICLE / DELETE_ENTITY (buffer, zeroed
--- on success), then the deferred delete as a last resort.
-local function deleteEntity(h)
-    if not handleValid(h) then return true, nil end
+-- ---------- store: send the hull away, then PROVE she is gone ----------
+-- The delete chain (claim, DELETE_VEHICLE, DELETE_ENTITY, deferred) zeroes the handle buffer
+-- when it RUNS, but 2026-12-22 a stored boat survived all of it: the game only deletes what the
+-- calling script owns, and a MISSION entity is one it never clears (vise-trailer hit the same
+-- wall - "the game keeps it"). So: fire the chain, check DOES_ENTITY_EXIST on the following
+-- ticks, retry a few times, and if she still stands, hide her under the map out of sight and
+-- collision (vise-trailer's proven answer) and hand her to the game. The fleet record keeps the
+-- hull until she is PROVEN gone or hidden - forgetting it early is how a standing hull becomes
+-- an untracked orphan.
+-- One go at the delete chain: claim her for this script, then each delete in turn, returning
+-- after the first that makes DOES_ENTITY_EXIST say she is gone (vise-trailer's delete_once).
+local function deleteOnce(h)
     call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", h, true, true)
-    local kind, kerr = call("ENTITY::GET_ENTITY_TYPE", "h->i32", h)
-    local function try(name)
-        local b = handleBuf(h)
-        if not pcall(vise.native.call, name, "buf->", b) then return false end
-        if buffer.tostring(b) == string.rep("\0", 16) then
-            say("delete: " .. name .. " - gone")
-            return true
-        end
-        return false
+    if pcall(vise.native.call, "VEHICLE::DELETE_VEHICLE", "buf->", handleBuf(h))
+        and not entityExists(h) then
+        return "DELETE_VEHICLE"
     end
-    if kerr == nil and kind == 2 and try("VEHICLE::DELETE_VEHICLE") then return true, nil end
-    if try("ENTITY::DELETE_ENTITY") then return true, nil end
-    local ok, err = pcall(vise.native.call, "ENTITY::_DELETE_ENTITY_DEFERRED", "h->", h)
-    say("delete: deferred, type " .. tostring(kind))
-    return ok, err
+    if pcall(vise.native.call, "ENTITY::DELETE_ENTITY", "buf->", handleBuf(h))
+        and not entityExists(h) then
+        return "DELETE_ENTITY"
+    end
+    if pcall(vise.native.call, "ENTITY::_DELETE_ENTITY_DEFERRED", "h->", h) then
+        return "deferred"
+    end
+    return "none"
+end
+
+-- The game keeps a mission entity she is: out of sight, out of collision, frozen under the map,
+-- with a deferred delete and a release so the game can clear her like any parked car (vise-trailer).
+local function hideUnderMap(h)
+    call("ENTITY::SET_ENTITY_VISIBLE", "h,b->", h, false)
+    call("ENTITY::SET_ENTITY_COLLISION", "h,b,b,b->", h, false, false, false)
+    call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, true)
+    local okc, hx, hy = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", h, true)
+    if okc and hx then
+        call("ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,b,f32->", h, hx, hy, -150.0,
+            false, false, false, false, 0.0)
+    end
+    call("ENTITY::_DELETE_ENTITY_DEFERRED", "h->", h)
+    call("ENTITY::SET_VEHICLE_AS_NO_LONGER_NEEDED", "buf->", handleBuf(h))
+end
+
+local deleteJob = nil -- { veh, name, rec, wait } while a stored hull is being put away
+-- How long a queued (deferred) delete gets to land before we conclude the game keeps her and
+-- hide her. Our boats are mission entities and the game never deletes those (five straight
+-- passes said "deferred" and she stood - 2026-12-22), so there is nothing to gain by retrying:
+-- one short grace, then straight to the hide. A boat that CAN be deleted is confirmed gone
+-- inside deleteOnce (or within a tick or two), well under this window.
+local DELETE_GRACE = 1.5
+
+-- Fire the chain once and start verifying on the next ticks. The caller keeps the fleet's record
+-- tied to the hull until the job proves her gone (or hidden) - never before.
+local function startDelete(h, name, rec)
+    local how = deleteOnce(h)
+    deleteJob = { veh = h, name = name, rec = rec, wait = 0.0 }
+    say(string.format("store: sending the %s (hull %s) away - first pass said %s",
+        name, hullTag(h), how))
+end
+
+local function tickDelete(_dt: number)
+    local j = deleteJob
+    if not j then return end
+    j.wait += _dt
+    if not handleValid(j.veh) or not entityExists(j.veh) then
+        say(string.format("store: the %s (hull %s) is gone for real", j.name, hullTag(j.veh)))
+        if j.rec then j.rec.veh = nil end
+        saveFleet()
+        deleteJob = nil
+        return
+    end
+    if j.wait < DELETE_GRACE then return end -- let a queued delete land
+    -- She survived the chain: the game keeps mission entities. Take her out of the world the
+    -- only way left - hidden, frozen, under the map - so "stored" is true where it matters.
+    hideUnderMap(j.veh)
+    say(string.format("store: the %s (hull %s) could not be removed - the game keeps it; hidden under the map",
+        j.name, hullTag(j.veh)))
+    if j.rec then j.rec.veh = nil end
+    saveFleet()
+    -- No second info box: the "Brian is storing the..." hint from storeBoat is the only one the
+    -- player sees (2026-12-22: one box, not two). The outcome still goes to the log.
+    deleteJob = nil
 end
 
 -- A boat that was out (state "a") but whose hull is gone - destroyed, sunk, or a record left
@@ -368,8 +678,13 @@ local function reconcileFleet()
         if b.state == "a" and (b.veh == nil or not entityExists(b.veh)) then
             local c = catalogFor(b.model)
             say(string.format("fleet: the %s is gone (hull %s) - back in storage",
-                c and c.name or "boat", tostring(b.veh)))
+                c and c.name or "boat", hullTag(b.veh)))
             b.state = "s"
+            b.veh = nil
+            changed = true
+        elseif b.state == "s" and b.veh and not entityExists(b.veh) then
+            -- A record still holding a hull that is no longer there (e.g. the script reloaded
+            -- mid-store): drop the stale handle so the fleet stays clean.
             b.veh = nil
             changed = true
         end
@@ -395,6 +710,10 @@ local function startRecall(index)
     end
     local b = fleet[index]
     if not b then return end
+    if deleteJob and deleteJob.rec == b then
+        hint("Brian is still putting her away - one at a time.", 4)
+        return
+    end
     if b.state == "a" and entityExists(b.veh) then
         hint("That boat is already out on the water.", 4)
         return
@@ -402,19 +721,45 @@ local function startRecall(index)
     local c = catalogFor(b.model)
     local name = c and c.name or "boat"
     local sx, sy, sz, spotName = getRecallSpot()
-    -- Maybe it never went away (e.g. after a restart): re-link it instead of spawning a twin.
+    -- Maybe an old hull of ours never went away: re-link it instead of spawning a twin. Only a
+    -- hull that is a mission entity (one WE spawned) counts - a same-model ambient boat in the
+    -- water nearby is not yours. (2026-12-22: an ambient S23 CCS near the dock was re-linked and
+    -- the player's boat never appeared; worse, storing it afterwards deleted the stranger's hull.)
     local existing = findHull(b.model, sx, sy, sz, FIND_RADIUS)
     if existing then
-        b.state = "a"
-        b.veh = existing
-        saveFleet()
-        hint(string.format("The %s was already out - I've tied her up again.", name), 4)
-        say("recall: re-linked the " .. name .. " (hull " .. existing .. ")")
-        return
+        if isMissionEntity(existing) then
+            b.state = "a"
+            b.veh = existing
+            saveFleet()
+            -- An old hull of ours still out there: bring it to the player. (2026-12-22: a
+            -- re-link reported the recall done while the boat was still in the water elsewhere.)
+            local moved = moveHullTo(existing, sx, sy, sz)
+            hint(string.format("The %s was already out - I've tied her up again.", name), 4)
+            say(string.format("recall: re-linked the %s (hull %s), %s",
+                name, hullTag(existing), moved and "now next to you" or "left where she was"))
+            if b.paint then
+                startPaint(existing, b.paint, name, true)
+            end
+            return
+        end
+        say("recall: a same-model boat nearby is not ours (hull " .. hullTag(existing) ..
+            ", not a mission entity) - spawning a fresh " .. name)
     end
     -- Remember what is already out so the find phase adopts only the boat we are about to make.
     local known = {}
     for _, h in nearbyVehicles() do known[h] = true end
+    -- Diagnostic: how many same-model mission hulls are already out near the player? A second
+    -- one would be an orphan from an earlier store that never really died (twins show up here).
+    local outThere = 0
+    for _, h in nearbyVehicles() do
+        local m = call("ENTITY::GET_ENTITY_MODEL", "h->u64", h)
+        if type(m) == "string" and normModel(m) == b.model and isMissionEntity(h) then
+            outThere += 1
+        end
+    end
+    if outThere > 0 then
+        say(string.format("recall: %d same-model mission hull(s) already out near you", outThere))
+    end
     spawning = { idx = index, model = b.model, name = name, sx = sx, sy = sy, sz = sz,
         phase = "load", wait = 0.0, known = known }
     hint(string.format("Brian is bringing out the %s...", name), 4)
@@ -460,19 +805,46 @@ local function tickSpawning(dt)
         local hull = findHull(s.model, s.sx, s.sy, s.sz, FIND_RADIUS, s.known)
         if hull then
             call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", hull, true, true)
+            s.hull = hull
+            s.spots = recallFallbackSpots(s.sx, s.sy, s.sz)
+            s.tried = 0
+            s.phase, s.wait = "settle", 0.0
+        end
+    elseif s.phase == "settle" then
+        -- She surfaced - now make sure she is actually afloat. A blind player offset dropped
+        -- her on the dock or on land (2026-12-22), so when she is not in water we walk her
+        -- around the player to the next spot that is, instead of handing over a grounded hull.
+        local hull = s.hull
+        if not handleValid(hull) then
+            failRecall("she never made it to solid ground")
+            return
+        end
+        local w = inWater(hull)
+        if w == true or s.tried >= #s.spots then
             local b = fleet[s.idx]
             if b then
                 b.state = "a"
                 b.veh = hull
                 saveFleet()
+                if b.paint then
+                    startPaint(hull, b.paint, s.name, true)
+                end
             end
             local okc, hx, hy, hz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", hull, true)
             local posStr = "n/a"
             if okc and hx then posStr = string.format("%.1f, %.1f, %.1f", hx, hy, hz) end
             say(string.format("recall: the %s is out (hull %s) at (%s) inWater=%s",
-                s.name, hull, posStr, tostring(inWater(hull))))
+                s.name, hullTag(hull), posStr, tostring(inWater(hull))))
             hint(string.format("The %s is right next to you.", s.name), 5)
             spawning = nil
+        elseif s.wait > 1.0 then
+            -- Not afloat: try the next spot around the player.
+            s.tried += 1
+            local spot = s.spots[s.tried]
+            s.wait = 0.0
+            local ok = moveHullTo(hull, spot[1], spot[2], spot[3])
+            say(string.format("recall: she was not afloat - moved to (%.1f, %.1f, %.1f): %s",
+                spot[1], spot[2], spot[3], ok and "placed" or "the game refused"))
         end
     end
 end
@@ -480,6 +852,10 @@ end
 local function storeBoat(index)
     local b = fleet[index]
     if not b then return end
+    if deleteJob and deleteJob.rec == b then
+        hint("Brian is still putting her away - one at a time.", 4)
+        return
+    end
     local c = catalogFor(b.model)
     local name = c and c.name or "boat"
     if b.state ~= "a" or not b.veh or not entityExists(b.veh) then
@@ -496,13 +872,220 @@ local function storeBoat(index)
         hint("Step out of the boat first, then Brian will store it.", 4)
         return
     end
-    local hull = b.veh
-    local ok, err = deleteEntity(hull)
+    -- Fire the delete, but keep the record tied to the hull until the job proves she is gone:
+    -- forgetting the hull early is how a standing boat becomes an untracked orphan.
     b.state = "s"
-    b.veh = nil
     saveFleet()
-    hint(string.format("Brian stored the %s.", name), 4)
-    say(string.format("store: the %s (hull %s) delete ok=%s %s", name, hull, tostring(ok), tostring(err)))
+    startDelete(b.veh, name, b)
+    hint(string.format("Brian is storing the %s...", name), 3)
+end
+
+-- ---------- appearance scan (research for the respray/paint shop) ----------
+-- This build has no vehicle-colour natives (no SET_VEHICLE_COLOR / SET_VEHICLE_COLOURS): a boat's
+-- look is built from equipment / mod items - hashes fitted to slots with _ADD_MOD_ITEM_TO_VEHICLE,
+-- the same system the original mod's paint shop used. Before a paint shop can offer real colours we
+-- must learn what slots and items each boat actually has in this build. This READ-ONLY scan logs,
+-- for one recalled boat: its model, the item fitted in each known paint slot, every mod slot, every
+-- fitted item, every kit item (the options that could be fitted) and any presets. It never fits or
+-- removes anything, so it is safe to run.
+--
+-- The game returns these lists as script arrays (a pointer written into a buffer, like
+-- GET_PED_NEARBY_VEHICLES). Layout seen in game by leonida-patrol on 2026-12-12: +0x08 u32 count,
+-- +0x28 first u32 element (stride 4). NOTE: _GET_MOD_ITEMS_FOR_SLOT is deliberately NOT used - with
+-- a null filter it crashed the game (leonida, 2026-12-12); instead every item is read and grouped by
+-- its slot with _GET_VEHICLE_MOD_ITEM_SLOT.
+
+-- The paint slots to probe by name: leonida's four PAINT slots first, then the original mod's
+-- remaining paint slots (src/Paint.h), in case this build uses them too.
+local SCAN_PAINT_SLOTS = {
+    { "paint1", 0xFDB508CB }, { "paint2", 0x96853611 }, { "paint3", 0x5A3D8325 }, { "paint4", 0x32A87BF6 },
+    { "paint5", 0xACE68306 }, { "paint6", 0x7F520968 }, { "paint7", 0x05271C29 }, { "paint8", 0xE2A9482F },
+    { "paint9", 0x68DBE4F2 }, { "paint10", 0xCA4430C4 }, { "paint11", 0x69D2023B }, { "paint12", 0x805D8F10 },
+}
+local SCAN_RADIUS = 80.0 -- metres: how far an active boat may be and still be scanned
+
+-- A u32 hash as 8 hex digits, or "empty" for the 0 / 0xFFFFFFFF sentinels the game uses for
+-- "no item in this slot".
+local function hashOrEmpty(v)
+    local n
+    if type(v) == "number" then
+        n = v
+    elseif type(v) == "string" then
+        n = tonumber(v, 16)
+    end
+    if n == 0 or n == 4294967295 then return "empty" end
+    if type(v) == "number" then return string.format("%08X", math.floor(v)) end
+    if type(v) == "string" then return v:upper() end
+    return tostring(v)
+end
+
+-- Read one of the game's script-array natives (slots / items / presets / kit). Returns a list of
+-- u32 hashes, or nil if the native failed or returned nothing.
+local scanBuf = buffer.create(8)
+local function readArray(label, native, sig, veh)
+    buffer.fill(scanBuf, 0, 0)
+    local ok, err = pcall(vise.native.call, native, sig, veh, scanBuf)
+    if not ok then
+        say("scan: " .. label .. " FAILED: " .. tostring(err))
+        return nil
+    end
+    local addr = buffer.readu32(scanBuf, 4) * 4294967296 + buffer.readu32(scanBuf, 0)
+    if addr < 65536 then
+        say("scan: " .. label .. ": no array")
+        return nil
+    end
+    local head = vise.memory.read(addr, 64)
+    if head == nil then
+        say("scan: " .. label .. ": header unreadable")
+        return nil
+    end
+    local count = buffer.readu32(head, 8)
+    if count > 2000 then
+        say("scan: " .. label .. ": odd count " .. tostring(count))
+        return nil
+    end
+    local mem = vise.memory.read(addr, 0x28 + count * 4)
+    if mem == nil then
+        say("scan: " .. label .. ": data unreadable")
+        return nil
+    end
+    local list = {}
+    for k = 0, count - 1 do
+        table.insert(list, buffer.readu32(mem, 0x28 + k * 4))
+    end
+    return list
+end
+
+-- Log a flat list of hashes, 12 per line.
+local function scanLogList(label, list)
+    say(string.format("scan: %s: %d entries", label, #list))
+    local row = {}
+    for k, h in ipairs(list) do
+        table.insert(row, string.format("%08X", h))
+        if #row == 12 or k == #list then
+            say("scan:   " .. table.concat(row, " "))
+            row = {}
+        end
+    end
+end
+
+-- The nearest active fleet boat with a hull we can read (within SCAN_RADIUS), or nil.
+local function pickScanTarget()
+    local px, py, pz = myPos()
+    if not px then return nil, nil end
+    local best, bestD, bestName = nil, SCAN_RADIUS * SCAN_RADIUS, nil
+    for i, b in ipairs(fleet) do
+        if b.state == "a" and b.veh and entityExists(b.veh) then
+            local okc, hx, hy, hz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", b.veh, true)
+            if okc and hx then
+                local d = (hx - px) ^ 2 + (hy - py) ^ 2 + (hz - pz) ^ 2
+                if d < bestD then
+                    local c = catalogFor(b.model)
+                    best, bestD = b.veh, d
+                    bestName = c and c.name or ("boat " .. i)
+                end
+            end
+        end
+    end
+    return best, bestName
+end
+
+-- The scan runs as a small two-pass job driven by the tick (grouping ~150 items by slot is 2 native
+-- calls each, so it is spread out instead of hitching one frame): pass 1 = fitted items, pass 2 =
+-- kit items (what could be fitted). `scan` is nil when no scan is running.
+local scan = nil
+
+local function scanLogGrouped(label, by_slot, order)
+    say(string.format("scan: %s, grouped by slot:", label))
+    for _, slot in ipairs(order) do
+        local items = by_slot[slot]
+        say(string.format("scan:   slot %08X (%d):", slot, #items))
+        for i = 1, #items, 12 do
+            local row = {}
+            for k = i, math.min(i + 11, #items) do
+                table.insert(row, items[k])
+            end
+            say("scan:     " .. table.concat(row, " "))
+        end
+    end
+end
+
+local function startScan()
+    if scan then
+        hint("A scan is already running.", 3)
+        return
+    end
+    local veh, name = pickScanTarget()
+    if not veh then
+        hint("Recall a boat from My fleet, stand near her, then run the scan.", 6)
+        say("scan: no active boat nearby to scan")
+        return
+    end
+    say(string.format("scan: === appearance scan of the %s (hull %s) ===", name, hullTag(veh)))
+    say("scan: model " .. tostring(modelOf(veh)))
+    -- what is fitted in each known paint slot right now
+    for _, s in ipairs(SCAN_PAINT_SLOTS) do
+        local item, err = call("VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE", "h,u32->u32", veh, s[2])
+        if err == nil then
+            say(string.format("scan: slot %s (%08X) current: %s", s[1], s[2], hashOrEmpty(item)))
+        else
+            say(string.format("scan: slot %s (%08X) read failed: %s", s[1], s[2], tostring(err)))
+        end
+    end
+    -- the slots, the presets, then the fitted items (grouped on the following ticks)
+    local slots = readArray("mod-slots", "VEHICLE::_GET_MOD_SLOTS_FOR_VEHICLE", "h,buf->", veh)
+    if slots then scanLogList("mod-slots", slots) end
+    local presets = readArray("presets", "VEHICLE::_GET_POSSIBLE_PRESETS_FOR_VEHICLE", "h,buf->", veh)
+    if presets then scanLogList("presets", presets) end
+    local items = readArray("fitted items", "VEHICLE::_GET_MOD_ITEMS_ON_VEHICLE", "h,buf->", veh)
+    if items == nil then
+        hint("Brian could not read that boat's items.", 5)
+        say("scan: fitted items unreadable - aborting")
+        return
+    end
+    scan = { veh = veh, name = name, label = "fitted items", items = items, at = 1,
+        by_slot = {}, order = {}, pass = 1 }
+    hint(string.format("Scanning the %s - the results go to vise.log.", name), 4)
+end
+
+local function tickScan()
+    local j = scan
+    if not j then return end
+    -- group up to 40 items this tick (2 natives each), then log the pass and move on
+    local last = math.min(#j.items, j.at + 39)
+    for k = j.at, last do
+        local item = j.items[k]
+        local okS, slot = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT", "u32->u32", item)
+        local okI, inst = pcall(vise.native.call, "VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE", "h,u32->b", j.veh, item)
+        if not okS or type(slot) ~= "number" then slot = 0 end
+        if j.by_slot[slot] == nil then
+            j.by_slot[slot] = {}
+            table.insert(j.order, slot)
+        end
+        local mark = ""
+        if okI and inst == true then mark = "*" end
+        table.insert(j.by_slot[slot], string.format("%08X%s", item, mark))
+    end
+    j.at = last + 1
+    if j.at <= #j.items then return end -- more to group next tick
+    scanLogGrouped(j.label, j.by_slot, j.order)
+    if j.pass == 1 then
+        -- second pass: everything the boat's mod kit offers (the paint options we could fit)
+        local kit = readArray("kit items", "VEHICLE::_GET_MOD_KIT_ITEMS", "h,buf->b", j.veh)
+        if kit == nil then
+            scan = nil
+            hint("Scan done (kit list unreadable - see vise.log).", 6)
+            say("scan: kit items unreadable - done")
+            return
+        end
+        scan = { veh = j.veh, name = j.name, label = "kit items (could be fitted)", items = kit,
+            at = 1, by_slot = {}, order = {}, pass = 2 }
+        say("scan: now the kit items (what could be fitted)")
+    else
+        scan = nil
+        say("scan: done")
+        hint("Appearance scan done - everything is in vise.log.", 6)
+    end
 end
 
 -- ---------- menu text (this VISE serves custom words by hash) ----------
@@ -669,6 +1252,10 @@ end
 local function trySell(index)
     local b = fleet[index]
     if not b then return end
+    if deleteJob and deleteJob.rec == b then
+        hint("Brian is still putting her away - give her a moment.", 4)
+        return
+    end
     if b.state == "a" then
         hint("That boat is out on the water - store it first and Brian will buy her back.", 5)
         return
@@ -694,7 +1281,9 @@ local function openSellMenu()
     reconcileFleet() -- truthful states first (a destroyed boat becomes sellable storage)
     local sellable = {}
     for i, b in ipairs(fleet) do
-        if b.state ~= "a" then table.insert(sellable, i) end
+        if b.state ~= "a" and not (deleteJob and deleteJob.rec == b) then
+            table.insert(sellable, i)
+        end
     end
     local descs = {}
     for _, i in ipairs(sellable) do
@@ -722,12 +1311,109 @@ local function openSellMenu()
     end)
 end
 
+-- ---------- respray shop (61 colours from the original's palette; free, like the original) ----------
+local PAINT_PAGE = 10 -- colours per page (the list menu holds 12 rows: + prev + next)
+local openPaintShop -- forward: openColorMenu bounces back here when the boat is gone
+
+local function tryPaint(index, swatch)
+    local b = fleet[index]
+    if not b then return end
+    local c = catalogFor(b.model)
+    local name = c and c.name or ("Boat " .. index)
+    b.paint = swatch
+    if not saveFleet() then
+        b.paint = nil
+        hint("Brian could not keep the record - the respray was not saved.", 5)
+        return
+    end
+    if b.state == "a" and b.veh and entityExists(b.veh) then
+        -- live: fit now, the tick verifies over the next seconds and tells us how it went
+        startPaint(b.veh, swatch, name, true)
+        hint(string.format("Brian is laying the %s on her...", PAINT_NAMES[swatch]), 3)
+    else
+        say(string.format("respray: the %s will wear %s (swatch %d) when recalled", name, PAINT_NAMES[swatch], swatch))
+        hint(string.format("Saved - the %s will wear %s the next time she is recalled.", name, PAINT_NAMES[swatch]), 5)
+    end
+end
+
+local function openColorMenu(index, page)
+    page = page or 1
+    local b = fleet[index]
+    if not b then openPaintShop() return end
+    local c = catalogFor(b.model)
+    local name = c and c.name or ("Boat " .. index)
+    local descs = {}
+    local first = (page - 1) * PAINT_PAGE + 1
+    local last = math.min(first + PAINT_PAGE - 1, #PAINT_SWATCHES)
+    for i = first, last do
+        local mark = ""
+        if b.paint == i then mark = " (current)" end
+        table.insert(descs, { text = PAINT_NAMES[i] .. mark })
+    end
+    table.insert(descs, { text = "Previous page", enabled = page > 1 })
+    table.insert(descs, { text = "Next page", enabled = last < #PAINT_SWATCHES })
+    local colorRows = last - first + 1 -- the nav rows sit right after the colour rows
+    openList(descs, function(sel: number)
+        if sel <= colorRows then
+            local ci = first + sel - 1
+            openList({
+                { text = string.format("Respray the %s in %s?", name, PAINT_NAMES[ci]) },
+                { text = "Back" },
+            }, function(choice: number)
+                if choice == 1 then tryPaint(index, ci) else openColorMenu(index, page) end
+            end)
+        elseif sel == colorRows + 1 and page > 1 then
+            openColorMenu(index, page - 1)
+        elseif sel == colorRows + 2 and last < #PAINT_SWATCHES then
+            openColorMenu(index, page + 1)
+        end
+    end)
+end
+
+openPaintShop = function()
+    reconcileFleet() -- truthful states first
+    local descs = {}
+    for i, b in ipairs(fleet) do
+        local c = catalogFor(b.model)
+        local name = c and c.name or ("Boat " .. i)
+        local state = "stored at the marina"
+        if b.state == "a" then state = "out on the water" end
+        local cur = "stock paint"
+        if b.paint then cur = PAINT_NAMES[b.paint] end
+        table.insert(descs, { text = string.format("%s - %s - %s", name, state, cur) })
+    end
+    if #descs == 0 then
+        table.insert(descs, { text = "No boats yet - buy one from Brian first!" })
+    end
+    openList(descs, function(index: number)
+        if index > #fleet then
+            hint("Buy a boat first, then Brian will paint her.", 4)
+            return
+        end
+        openColorMenu(index, 1)
+    end)
+end
+
+local function openResprayMenu()
+    openList({
+        { text = "Paint a boat" },
+        { text = "Scan appearance" },
+    }, function(index: number)
+        if index == 1 then
+            openPaintShop()
+        elseif index == 2 then
+            startScan()
+        end
+    end)
+end
+
 local function openRoot()
     say("menu: opened at the hoist")
     local descs = {
         { text = "Buy a boat" },
         { text = string.format("My fleet (%d/%d)", #fleet, MAX_FLEET) },
         { text = "Sell a boat" },
+        { text = "Respray" },
         { text = "About" },
     }
     openList(descs, function(index: number)
@@ -738,8 +1424,10 @@ local function openRoot()
         elseif index == 3 then
             openSellMenu()
         elseif index == 4 then
-            hint("Linux remake v" .. VERSION .. ". Buy, recall, store and sell are all in. Recall a " ..
-                "boat from My fleet and she appears right next to you. Original mod (c) sjackp.", 9)
+            openResprayMenu()
+        elseif index == 5 then
+            hint("Linux remake v" .. VERSION .. ". Buy, recall, store, sell and respray are all in. " ..
+                "Recall a boat from My fleet and she appears right next to you. Original mod (c) sjackp.", 9)
         else
             hint(descs[index].text .. " is not in this milestone yet.", 4)
         end
@@ -760,7 +1448,7 @@ end
 
 local toldCash = false
 loadFleet()
-say("v" .. VERSION .. " loaded (M4: sell + polish). GameUI " ..
+say("v" .. VERSION .. " loaded (store that actually stores + water-aware recall + async respray). GameUI " ..
     (okUI and "found" or "NOT found (blip/menu need scripts/lib/game_ui.luau)"))
 
 vise.on_tick(function(_dt: number)
@@ -779,6 +1467,9 @@ vise.on_tick(function(_dt: number)
         say(string.format("cash: wallet=%s bank=%s", tostring(w), tostring(b)))
     end
     tickSpawning(_dt)
+    tickPaint(_dt)
+    tickDelete(_dt)
+    tickScan()
     -- Every ~2 s, return any boat whose hull is gone (destroyed while out) to storage.
     reconcileT += _dt
     if reconcileT >= 2.0 then

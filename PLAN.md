@@ -8,7 +8,7 @@
 | Original | https://github.com/sjackp/brians-boatworks-marina (Windows-only DLL + ViceHook plugin + NMVI UI) |
 | Target | PengVIn on Ubuntu, GTA VI Xbox 1.0.2.1 (`gameBuild 1794606036`) |
 | Approach | **New Linux-native mod** (VISE Luau script + PengVIn package), not a port |
-| Status | **Complete.** M1–M4 built & verified in game; M5 docs done. Released as **v0.1.0**. |
+| Status | **Core complete + respray.** M1–M5 done (v0.1.0); M6 adds the respray/paint shop and the field-test fixes (water-aware recall, async paint, verified store). Verified in game, released as **v0.2.4**. |
 
 ---
 
@@ -86,8 +86,8 @@ marina experience* the way Linux mods here actually work.
 
 ### Out of scope (documented, possible later rounds)
 
-- NMVI shop/phone UI (impossible on Linux), paint/livery/gear/interior
-  customization shops.
+- NMVI shop/phone UI (impossible on Linux). Livery/gear/interior customization
+  shops. (**Paint/respray** moved in scope in M6 — see below.)
 - The 18 unique-preset variants (would need `_APPLY_VEHICLE_PRESET_BY_HASH`
   per variant — feasible later as a stretch).
 - Dockmaster NPC + schedules, phone app icon, VISE pause-menu entry.
@@ -179,14 +179,15 @@ VISE's live reload + `vise.log` make the fix loop fast.
 | M3 | **Recall + store**: spawn state machine, mission-entity, store flow, cap 5 | ✅ **verified in game** — recall brings the boat out right next to the player; board it; store it. Hulls are found via `GET_PED_NEARBY_VEHICLES` enumeration; the spawn is next to the player because distant coords never stream in. |
 | M4 | **Sell + polish**: sell at 45%, hints everywhere, edge cases (boat destroyed while active, mod unload cleanup) | ✅ **verified in game** — sell a stored boat → +45% refund; destroyed boats return to storage; unload cleans up prompt/blip |
 | M5 | **Docs**: README (install/controls/credits), LICENSE, catalog provenance, tag v0.1.0 | ✅ **done** — README + LICENSE + `data/boat_catalog.txt`; tagged `v0.1.0` (no in-game test needed) |
+| M6 | **Respray shop + field-test fixes** (post-v0.1.0): 61-colour paint shop via the equipment/mod-item system; recall lands the hull in **water** (marina slip, or beside the player with afloat verification); paint applied **asynchronously** with a verify job; store **verifies** the delete and hides the hull under the map when the game keeps it (mission entities are never deleted) | ✅ **verified in game** — recall lands afloat; live + stored respray both take; store puts the boat away quickly. Released as **v0.2.4** |
 
-Later (your call): respray, unique-preset variants, dockmaster NPC, phone icon.
+Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
 
 | Risk | Mitigation |
 |---|---|
-| ~~Water spawn point unknown~~ **Resolved in M3** — the game only streams vehicles near the player, so recall drops the hull right next to them, not at a fixed slip; a distant "last position" never materialises | Spawn next to the player (`GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS`); find via `GET_PED_NEARBY_VEHICLES` enumeration |
+| ~~Water spawn point unknown~~ **Resolved in M3, refined in M6** — the game only streams vehicles near the player, so a distant "last position" never materialises. M6 makes the near spot **water-aware**: the marina slip when at the marina, otherwise beside the player with `IS_ENTITY_IN_WATER` verification and fallback spots (a blind offset dropped her on the dock) | Spawn near the player in water (marina slip / verified afloat spot); find via `GET_PED_NEARBY_VEHICLES` enumeration |
 | ~~`PED::SET_PED_MONEY` may be gated~~ **Resolved in M2** — it reads a separate carried-cash field that stays 0; money uses `VISE::_ADD_CASH` (WALLET/BANK pathsets), confirmed working | Use `VISE::_ADD_CASH` for every money read/write |
 | Game list menu limited to 12 rows | Pagination (catalog page size 11 + "Next page") |
 | Boat spawns tilted/sinking | leonida settle pattern: wait ~0.7 s, `SET_VEHICLE_ON_GROUND_PROPERLY`, re-check |
@@ -208,5 +209,6 @@ Later (your call): respray, unique-preset variants, dockmaster NPC, phone icon.
 
 ## 10. Next step
 
-All milestones are complete and the mod is released as **v0.1.0**. Future ideas
-(the user's call): respray, unique-preset variants, a dockmaster NPC, a phone icon.
+The core marina is complete (v0.1.0) and the respray shop plus field-test fixes
+shipped as **v0.2.4**. Future ideas (the user's call): unique-preset variants,
+a dockmaster NPC, a phone icon, livery/gear/interior shops.

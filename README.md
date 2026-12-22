@@ -4,7 +4,7 @@ A native Ubuntu/Linux remake of the boat-shop / marina mod for GTA VI, running o
 [PengVIn](https://github.com/PengVIn) (the Linux mod loader) +
 [VISE](https://github.com/letilav0/VISE), game build **1.0.2.1**. Buy a boat from
 Brian's catalog, keep a fleet of up to five, recall a hull to your side, store it back
-at the marina, and sell it for 45% of what it cost.
+at the marina, respray it in one of 61 colours, and sell it for 45% of what it cost.
 
 This is an **independent implementation** — 100% original Luau + Rust code. The boat
 catalog (model hashes, names, prices), marina coordinates, the 45% resale rate and the
@@ -34,7 +34,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.1.0 loaded ...`.
+`brians-marina: v0.2.4 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -57,11 +57,13 @@ See `pengvin/brians-marina/README.md` for the details.
 2. Press the prompt to open Brian's menu:
    - **Buy a boat** — browse the 28-boat catalog (paginated) and purchase with cash from
      your wallet.
-   - **My fleet** — your boats (up to 5). Recall one (it appears right next to you) or
-     store it back at the marina.
+   - **My fleet** — your boats (up to 5). Recall one (it lands in the water beside you, or
+     on the marina slip) or store it back at the marina.
    - **Sell a boat** — sell a *stored* boat for **45%** of what it cost.
+   - **Respray** — **Paint a boat** in one of 61 colours (free, like the original's shop),
+     or **Scan appearance** to log what a hull is currently wearing.
    - **About** — version and credits.
-3. A recalled hull is dropped right next to your character; board it and drive/sail off.
+3. A recalled hull lands afloat next to you; board it and drive/sail off.
 
 Owned boats are marked **mission entities**, so the game keeps them instead of despawning
 them. If a boat you have out is destroyed or sunk, it automatically returns to storage and
@@ -70,8 +72,8 @@ can be recalled again.
 ## How it works
 
 - `scripts/brians_marina.luau` is the whole gameplay mod (VISE Luau): catalog, the
-  buy/sell economy, fleet persistence, the recall/store spawn state machine, and the map
-  blip + prompt.
+  buy/sell economy, the respray/paint shop, fleet persistence, the recall/store spawn state
+  machine, and the map blip + prompt.
 - `pengvin/brians-marina/` is the bridge: a small Rust `.so` + `mod.toml` that tells VISE
   to stage and run the script. No gameplay logic lives there.
 - **Spawning** follows the proven VISE path used by the leonida-patrol mod:
@@ -81,6 +83,15 @@ can be recalled again.
 - **Money** uses `VISE::_ADD_CASH` (the wallet pathset) — the same cash path the
   wardrobe/bank mods use. (`PED::SET_PED_MONEY` reads a separate carried-cash field that
   stays 0 in this build.)
+- **Respray/paint** uses the game's equipment/mod-item system (the original's approach),
+  not vehicle presets: each of 61 named swatches is six item hashes fitted to the boat's
+  six paint slots (remove the old item, fit the new). Fitting is asynchronous, so the shop
+  verifies each colour with a short polling job before reporting it. The choice is stored
+  per boat and re-applied on recall. (This build has no vehicle-colour natives at all.)
+- **Store** verifies the hull is really gone: the game never deletes a *mission entity*
+  (the same marking that keeps your boat from despawning), so a hull that survives the
+  delete chain is hidden under the map — out of sight and collision — rather than left
+  standing. The fleet record keeps the hull until it is proven gone or hidden.
 - **Persistence**: the fleet lives in `vise.storage` (the mod's own key-value store), not
   in your save. This mod **never touches your save files**.
 
@@ -99,11 +110,14 @@ can be recalled again.
   renders as a bare button marker.
 - `vise.gameui.save_get/save_set` are `unavailable` in this build, so the fleet uses
   `vise.storage` instead.
-- A recalled boat spawns **next to the player**, not at a fixed slip or a distant saved
-  spot — the game only streams vehicles in near the player, so anything farther never
-  materialises. To bring a boat "somewhere", stand there and recall it.
-- No phone app, customization shops or dockmaster NPC (the original's NMVI UI has no Linux
-  version); the scope is the core marina: buy / fleet / recall / store / sell.
+- A recalled boat spawns **near the player** (the game only streams vehicles in near the
+  player, so a distant saved spot never materialises) — on the marina slip when you're at
+  the marina, otherwise beside you in water, with an `IS_ENTITY_IN_WATER` check and
+  fallback spots so she never lands on the dock or on land. To bring a boat "somewhere",
+  stand there and recall it.
+- Respray covers **paint** only. No livery/gear/interior shops, no phone app or dockmaster
+  NPC (the original's NMVI UI has no Linux version); the scope is the core marina:
+  buy / fleet / recall / store / respray / sell.
 
 No game files are included.
 
@@ -112,11 +126,12 @@ No game files are included.
 - Boat catalog and economy inspired by **Brian's Boatworks & Marina** by **sjackp**
   (© 2026, all rights reserved). That mod is Windows-only; this is an independent Linux
   remake. No code is copied — only game/economy facts (model hashes, names, prices,
-  coordinates, the 45% resale rate, the fleet cap). See `data/boat_catalog.txt` for the
-  provenance of the catalog data.
+  coordinates, the 45% resale rate, the fleet cap, and the 61-colour paint palette).
+  See `data/boat_catalog.txt` for the provenance of the catalog data.
 - [VISE](https://github.com/letilav0/VISE) by letilav0, and the
   [PengVIn](https://github.com/PengVIn) mod loader.
 - Spawn/persistence patterns studied from open mods in the PengVIn mod-browser
-  (leonida-patrol, bank-heist, wardrobe_shop).
+  (leonida-patrol, bank-heist, wardrobe_shop), and the "the game keeps mission entities —
+  hide them under the map" store pattern from **vise-trailer**.
 - This code: **GNU GPL v3.0 or later** (see `LICENSE`) — the same license as the
   `vise-bridge` crate this package links against.
