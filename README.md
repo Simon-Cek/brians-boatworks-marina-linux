@@ -52,18 +52,19 @@ See `pengvin/brians-marina/README.md` for the details.
 
 ## Using it
 
-1. Go to **Brian's Boatworks & Marina** — the dock on the west coast (map blip: a dock
-   icon). An interaction prompt appears near the hoist.
+1. Go to **Brian's Boatworks & Marina** — the dock on the west coast. The map blip and the
+   interaction prompt (E) are at the **boat ramp**, just south-west of the hoist.
 2. Press the prompt to open Brian's menu:
    - **Buy a boat** — browse the 28-boat catalog (paginated) and purchase with cash from
      your wallet.
-   - **My fleet** — your boats (up to 5). Recall one (it lands in the water beside you, or
-     on the marina slip) or store it back at the marina.
+   - **My fleet** — your boats (up to 5). Recall one (it lands in the water ~10 m in front of
+     you, in the direction you're facing, or on the marina slip) or store it back at the marina.
    - **Sell a boat** — sell a *stored* boat for **45%** of what it cost.
    - **Respray** — **Paint a boat** in one of 61 colours (free, like the original's shop),
      or **Scan appearance** to log what a hull is currently wearing.
    - **About** — version and credits.
-3. A recalled hull lands afloat next to you; board it and drive/sail off.
+3. A recalled hull lands afloat in front of you (in the direction you're facing); board it
+   and drive/sail off.
 
 Owned boats are marked **mission entities**, so the game keeps them instead of despawning
 them. If a boat you have out is destroyed or sunk, it automatically returns to storage and
@@ -112,9 +113,9 @@ can be recalled again.
   `vise.storage` instead.
 - A recalled boat spawns **near the player** (the game only streams vehicles in near the
   player, so a distant saved spot never materialises) — on the marina slip when you're at
-  the marina, otherwise beside you in water, with an `IS_ENTITY_IN_WATER` check and
-  fallback spots so she never lands on the dock or on land. To bring a boat "somewhere",
-  stand there and recall it.
+  the marina, otherwise ~10 m in front of you in the direction you're facing, with an
+  `IS_ENTITY_IN_WATER` check and fallback spots so she never lands on the dock or on land.
+  To bring a boat "somewhere", stand there, face the water and recall it.
 - Respray covers **paint** only. No livery/gear/interior shops, no phone app or dockmaster
   NPC (the original's NMVI UI has no Linux version); the scope is the core marina:
   buy / fleet / recall / store / respray / sell.

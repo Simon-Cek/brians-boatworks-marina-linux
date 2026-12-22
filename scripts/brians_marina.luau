@@ -23,9 +23,9 @@
 --   * respray verification is now a polling job (up to 10 s) instead of an immediate read-back -
 --     fitting items is asynchronous, so the old check falsely reported "channel 1 did not take"
 --     on a live boat. Out boats are painted live; stored boats queue the colour for next recall.
---   * recall lands the hull in WATER: the marina slip when at the marina, otherwise 8 m beside
---     the player with afloat verification and up to 4 fallback spots (a blind 4 m offset dropped
---     her on the dock / on land).
+--   * recall lands the hull in WATER: the marina slip when at the marina, otherwise ~10 m in
+--     front of the player (in the direction they face) with afloat verification and up to 4
+--     fallback spots (a blind 4 m offset dropped her on the dock / on land).
 --   * re-linking an old hull now teleports it to the player - a re-link used to report success
 --     while the boat was still out in the water where it drifted.
 -- 0.2.2: the store fix (2026-12-22: "store said it worked but the boat was still there"):
@@ -74,11 +74,14 @@ local okUI, GameUI = pcall(require, "game_ui")
 -- (coordinates from the original mod's source).
 local MARINA_X, MARINA_Y, MARINA_Z = -2545.92, -5793.084, 2.2545
 local PROMPT_RANGE = 40.0      -- meters from the hoist at which the hint appears
--- The prompt sits on the dock boards beside the hoist, at a spot the player physically
--- stands on (not over the water slip the hoist lifts boats out of), at dock height.
+-- The prompt + blip sit at the boat ramp south-west of the hoist - the exact spot the user
+-- marked by standing there (x/y read back from this mod's own position log). The height is
+-- not guessed: groundZAt() snaps z to the ramp surface at runtime, so the prompt lands on
+-- the ground where the player stands. RAMP_FALLBACK_Z is only used if every probe misses.
 -- This VISE build cannot give the prompt words (the profile lacks hooks.interaction_text),
 -- so it shows as a bare button marker; the hint below says what it is.
-local PROMPT_X, PROMPT_Y, PROMPT_Z = -2542.9, -5793.6, 2.6
+local PROMPT_X, PROMPT_Y = -2554.5, -5801.3
+local RAMP_FALLBACK_Z = 1.5
 local DOCK_SPRITE = 0x7d52716d -- BLIP_LOCATION_DOCK, the original's marina blip sprite
 
 local MAX_FLEET = 5            -- the original's maxVessels
@@ -91,8 +94,9 @@ end
 
 -- The marina slip just west of the hoist: the recall spot when the player is at the marina,
 -- and the last-resort spot if the player ped can't be read. Away from the marina a recall
--- drops the hull 8 m beside the player and verifies she floats (see getRecallSpot), because
--- the game only streams vehicles in near the player - a distant spot never materialises.
+-- drops the hull ~10 m in front of the player (in the direction they face) and verifies she
+-- floats (see getRecallSpot), because the game only streams vehicles in near the player - a
+-- distant spot never materialises.
 local RECALL_X, RECALL_Y, RECALL_Z = -2549.0, -5792.5, 1.0
 local RECALL_HEADING = 0.0     -- radians; 0 for now, the hull floats and is steered once aboard
 local MODEL_LOAD_TIMEOUT = 15.0  -- seconds to wait for the model before giving up
@@ -228,6 +232,32 @@ local function myPos()
     if ok and x then return x, y, z end
     return nil
 end
+-- Snap a world point down to the ground so the prompt/blip sit exactly on the boat-ramp
+-- surface the user marked (no guessed height). Asks for collision first, then probes
+-- straight down from above the marina, stepping lower if a probe misses. Falls back to the
+-- pathfinder's approximate height, then to fb. Mirrors vise's world_nav ground probe (same
+-- native + buffer conventions: "v3,buf,buf->b").
+local function groundZAt(x, y, fb)
+    pcall(vise.native.call, "STREAMING::REQUEST_COLLISION_AT_COORD", "v3->", x, y, 30.0)
+    local probes = { 30.0, 15.0, 6.0 }
+    for i = 1, #probes do
+        local out_z = buffer.create(4)
+        local out_norm = buffer.create(16)
+        local ok, hit = pcall(vise.native.call, "MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD",
+            "v3,buf,buf->b", x, y, probes[i], out_z, out_norm)
+        if ok and hit == true then
+            local gz = buffer.readf32(out_z, 0)
+            if type(gz) == "number" and gz > -100.0 and gz < 500.0 then
+                return gz
+            end
+        end
+    end
+    local ok2, h = pcall(vise.native.call, "PATH::GET_APPROX_HEIGHT_FOR_POINT", "f32,f32->f32", x, y)
+    if ok2 and type(h) == "number" and h > -100.0 and h < 500.0 then
+        return h
+    end
+    return fb
+end
 local function hint(text, secs)
     if okUI then GameUI.hint("BRIAN'S BOATWORKS", text, secs or 4) end
 end
@@ -248,7 +278,7 @@ local function makeBlip()
         say("map blip: game_ui.luau not found in scripts\\lib (VISE ships it)")
         return
     end
-    local coords = { x = MARINA_X, y = MARINA_Y, z = MARINA_Z }
+    local coords = { x = PROMPT_X, y = PROMPT_Y, z = groundZAt(PROMPT_X, PROMPT_Y, RAMP_FALLBACK_Z) }
     local id, err = GameUI.map.blip(coords, { sprite = DOCK_SPRITE, text = "Brian's Boatworks" })
     if not id then
         say("dock-sprite blip failed (" .. tostring(err) .. "), trying a plain one")
@@ -351,16 +381,33 @@ local function catalogFor(model)
 end
 
 -- ---------- M3: where a recalled boat lands ----------
--- Near the player (the game only streams vehicles nearby), but in WATER: a 4 m offset in front
--- dropped her on the dock (2026-12-22). At the marina she lands on the known water slip west of
--- the hoist; away from it we ring the player and let the spawn verify she floats, retrying on
--- the next spot if she did not. To put a boat "somewhere", stand there and recall it.
+-- Near the player (the game only streams vehicles nearby), but in WATER. At the marina she
+-- lands on the known water slip west of the hoist; away from it she materialises ~10 m straight
+-- ahead of wherever the player faces (their forward vector, flattened + normalised), and the
+-- spawn verifies she floats, walking her to fallback spots if she does not. (A blind 4 m offset
+-- once dropped her on the dock, 2026-12-22 - hence the afloat check.) To put a boat "somewhere",
+-- stand there, face the water and recall it.
 local function getRecallSpot()
     local px, py, pz = myPos()
     if not px then return RECALL_X, RECALL_Y, RECALL_Z, "the marina slip" end
     local dx, dy = px - MARINA_X, py - MARINA_Y
     if dx * dx + dy * dy <= 35.0 * 35.0 then
         return RECALL_X, RECALL_Y, RECALL_Z, "the marina slip"
+    end
+    -- Away from the marina: drop her ~10 m in front, in the direction the player faces. The
+    -- ped's forward vector, flattened to the horizontal plane and normalised, so looking
+    -- up/down does not change the ground distance. If it is unreadable or degenerate (staring
+    -- straight up/down), fall back to a spot beside the player.
+    local ped = me()
+    if ped then
+        local ok, fx, fy = pcall(vise.native.call, "ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", ped)
+        if ok and type(fx) == "number" and type(fy) == "number" then
+            local len = math.sqrt(fx * fx + fy * fy)
+            if len > 0.05 then
+                return px + (fx / len) * 10.0, py + (fy / len) * 10.0, pz + 1.0,
+                    "right in front of you"
+            end
+        end
     end
     return px + 8.0, py, pz + 1.0, "right next to you"
 end
@@ -1477,7 +1524,7 @@ vise.on_tick(function(_dt: number)
         reconcileFleet()
     end
 
-    local x, y = myPos()
+    local x, y, plyz = myPos()
     if not x then return end
     local dx, dy = x - MARINA_X, y - MARINA_Y
     local dist = math.sqrt(dx * dx + dy * dy)
@@ -1485,16 +1532,17 @@ vise.on_tick(function(_dt: number)
     dbgT += _dt
     if dbgT >= 2.0 then
         dbgT = 0.0
-        say(string.format("dbg: pos=(%.1f, %.1f) dist_to_hoist=%.1fm prompt=%s blip=%s",
-            x, y, dist, tostring(prompt ~= nil), tostring(blipDone)))
+        say(string.format("dbg: pos=(%.1f, %.1f, %.1f) dist_to_hoist=%.1fm prompt=%s blip=%s",
+            x, y, plyz, dist, tostring(prompt ~= nil), tostring(blipDone)))
     end
     if dist <= PROMPT_RANGE then
         if not prompt and okUI then
-            local h, err = GameUI.prompt_at(PROMPT_X, PROMPT_Y, PROMPT_Z,
+            local pz = groundZAt(PROMPT_X, PROMPT_Y, RAMP_FALLBACK_Z)
+            local h, err = GameUI.prompt_at(PROMPT_X, PROMPT_Y, pz,
                 "Brian's Boatworks", openRoot)
             if h then
                 prompt = h
-                say("prompt: shown on the dock")
+                say(string.format("prompt: shown at the boat ramp (z=%.2f)", pz))
             else
                 say("prompt: " .. tostring(err))
             end
