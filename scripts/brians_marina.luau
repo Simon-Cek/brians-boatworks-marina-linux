@@ -82,6 +82,9 @@
 --   (vise.gameui) is present; without a bridge they go to vise.log only (the notice helper logs
 --   every message too). The mode is re-read per message, logged on change, and a refused toast
 --   falls back to the log.
+-- 0.2.8: temporary menu trace (diagnostic build): every menu open logs its row count and first
+--   row, every selection logs the index that arrived and the words on that row. Used to pinpoint
+--   a reported "fleet menu shows the buy list" mix-up; the trace goes away once the cause is found.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -92,7 +95,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.7"
+local VERSION = "0.2.8"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -1481,7 +1484,17 @@ local function openList(descs: { { text: string, enabled: boolean? } },
         -- VISE::_SET_TEXT_LABEL - the failure will be logged by GameUI.menu.
         rows = descs
     end
-    local ok, err = GameUI.menu(rows, { on_select = on_select })
+    -- Temporary trace (v0.2.8): log every menu that opens and every selection that arrives,
+    -- with the words the mod believes it is showing. If a click lands on the wrong menu, an
+    -- out-of-range index, or words the player did not see, vise.log pinpoints which.
+    local first = descs[1] and descs[1].text or "?"
+    say(string.format("menu: open %d rows [1]=%s", #descs, first))
+    local traced = function(sel: number)
+        local d = descs[sel]
+        say(string.format("menu: select %s -> %s", tostring(sel), d and d.text or "OUT-OF-RANGE"))
+        on_select(sel)
+    end
+    local ok, err = GameUI.menu(rows, { on_select = traced })
     if not ok then say("menu: " .. tostring(err)) end
     return ok
 end
