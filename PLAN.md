@@ -171,8 +171,8 @@ VISE's live reload + `vise.log` make the fix loop fast.
 |---|---|---|
 | M0 | Plan approved; repo created | — |
 | M1 | **Skeleton**: package builds, installs, enables; blip at marina; prompt near hoist; menu opens with placeholder | blip visible on map; prompt appears at the marina; menu opens |
-| M2 | **Catalog + buy**: paginated catalog, purchase flow, cash deduction, fleet persisted in save | buy a kayak ($750) and a Squalo; money decreases; quit + reload save → fleet still owned |
-| M3 | **Recall + store**: water-spawn state machine, settle, mission-entity, store flow, cap 5 | recall a boat → it appears in the water near the dock; board it; drive; come back; store it; recall again |
+| M2 | **Catalog + buy**: paginated catalog, purchase flow, cash deduction (`VISE::_ADD_CASH`), fleet persisted in `vise.storage` | ✅ **verified in game** — buy a boat; money decreases; quit + reload → fleet still owned |
+| M3 | **Recall + store**: spawn state machine, mission-entity, store flow, cap 5 | ✅ **verified in game** — recall brings the boat out right next to the player; board it; store it. Hulls are found via `GET_PED_NEARBY_VEHICLES` enumeration; the spawn is next to the player because distant coords never stream in. |
 | M4 | **Sell + polish**: sell at 45%, hints everywhere, edge cases (boat destroyed while active, mod unload cleanup) | sell a boat → +45% refund; destroy your active boat → record handled sanely |
 | M5 | **Docs**: README (install/controls/credits), commit, tag v0.1.0 | — |
 
@@ -182,8 +182,8 @@ Later (your call): respray, unique-preset variants, dockmaster NPC, phone icon.
 
 | Risk | Mitigation |
 |---|---|
-| **Water spawn point unknown** — recall must spawn boats in water near the dock; exact coords need in-game testing | First candidate: just off the hoist (`-2545.92, -5793.08`); spawn-retry + "move it into the water" hint; iterate with you in M3 |
-| `PED::SET_PED_MONEY` may be gated in this build | Verify in M2 first thing; fallback: game databinding money natives (more complex, still in profile) |
+| ~~Water spawn point unknown~~ **Resolved in M3** — the game only streams vehicles near the player, so recall drops the hull right next to them, not at a fixed slip; a distant "last position" never materialises | Spawn next to the player (`GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS`); find via `GET_PED_NEARBY_VEHICLES` enumeration |
+| ~~`PED::SET_PED_MONEY` may be gated~~ **Resolved in M2** — it reads a separate carried-cash field that stays 0; money uses `VISE::_ADD_CASH` (WALLET/BANK pathsets), confirmed working | Use `VISE::_ADD_CASH` for every money read/write |
 | Game list menu limited to 12 rows | Pagination (catalog page size 11 + "Next page") |
 | Boat spawns tilted/sinking | leonida settle pattern: wait ~0.7 s, `SET_VEHICLE_ON_GROUND_PROPERLY`, re-check |
 | Save-edit conflicts | N/A after the M2 revision: the fleet lives in `vise.storage`, not the save; we never write save files at all |
