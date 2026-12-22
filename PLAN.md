@@ -8,7 +8,7 @@
 | Original | https://github.com/sjackp/brians-boatworks-marina (Windows-only DLL + ViceHook plugin + NMVI UI) |
 | Target | PengVIn on Ubuntu, GTA VI Xbox 1.0.2.1 (`gameBuild 1794606036`) |
 | Approach | **New Linux-native mod** (VISE Luau script + PengVIn package), not a port |
-| Status | **Core complete + respray.** M1–M5 done (v0.1.0); M6 adds the respray/paint shop and the field-test fixes (water-aware recall, async paint, verified store). Verified in game, released as **v0.2.4**. |
+| Status | **Core complete + respray + field polish.** M1–M5 done (v0.1.0); M6 added the respray/paint shop and the field-test fixes (v0.2.4); M7 moved the prompt/blip to the boat ramp and the recall to the player's saved water spot (v0.2.5). All verified in game. |
 
 ---
 
@@ -180,6 +180,7 @@ VISE's live reload + `vise.log` make the fix loop fast.
 | M4 | **Sell + polish**: sell at 45%, hints everywhere, edge cases (boat destroyed while active, mod unload cleanup) | ✅ **verified in game** — sell a stored boat → +45% refund; destroyed boats return to storage; unload cleans up prompt/blip |
 | M5 | **Docs**: README (install/controls/credits), LICENSE, catalog provenance, tag v0.1.0 | ✅ **done** — README + LICENSE + `data/boat_catalog.txt`; tagged `v0.1.0` (no in-game test needed) |
 | M6 | **Respray shop + field-test fixes** (post-v0.1.0): 61-colour paint shop via the equipment/mod-item system; recall lands the hull in **water** (marina slip, or beside the player with afloat verification); paint applied **asynchronously** with a verify job; store **verifies** the delete and hides the hull under the map when the game keeps it (mission entities are never deleted) | ✅ **verified in game** — recall lands afloat; live + stored respray both take; store puts the boat away quickly. Released as **v0.2.4** |
+| M7 | **Boat ramp + saved water spot** (post-v0.2.4): prompt + blip moved to the boat ramp SW of the hoist (the spot the player marked; z ground-snapped at runtime); recall now spawns the hull at the player's **saved water spot** (`RECALL_X/Y/Z`, the character position read back from the mod's own position log) after direction-aware spawning (ped forward vector, then gameplay camera) kept landing the hull off to the right in this build | ✅ **verified in game** — prompt/blip at the ramp; recall surfaces the hull at the saved spot, afloat. Released as **v0.2.5** |
 
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
@@ -187,7 +188,7 @@ Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/ge
 
 | Risk | Mitigation |
 |---|---|
-| ~~Water spawn point unknown~~ **Resolved in M3, refined in M6** — the game only streams vehicles near the player, so a distant "last position" never materialises. M6 makes the near spot **water-aware**: the marina slip when at the marina, otherwise beside the player with `IS_ENTITY_IN_WATER` verification and fallback spots (a blind offset dropped her on the dock) | Spawn near the player in water (marina slip / verified afloat spot); find via `GET_PED_NEARBY_VEHICLES` enumeration |
+| ~~Water spawn point unknown~~ **Resolved in M3, refined in M6, final in M7** — the game only streams vehicles near the player, so a distant spot never materialises. M6 made the near spot water-aware; M7 settled on the player's **saved water spot** (`RECALL_X/Y/Z`, marked by standing in it), which works when the player recalls from near it, with `IS_ENTITY_IN_WATER` verification and fallback spots around it | Spawn at the saved water spot (near the player by design); find via `GET_PED_NEARBY_VEHICLES` enumeration |
 | ~~`PED::SET_PED_MONEY` may be gated~~ **Resolved in M2** — it reads a separate carried-cash field that stays 0; money uses `VISE::_ADD_CASH` (WALLET/BANK pathsets), confirmed working | Use `VISE::_ADD_CASH` for every money read/write |
 | Game list menu limited to 12 rows | Pagination (catalog page size 11 + "Next page") |
 | Boat spawns tilted/sinking | leonida settle pattern: wait ~0.7 s, `SET_VEHICLE_ON_GROUND_PROPERLY`, re-check |
@@ -209,6 +210,10 @@ Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/ge
 
 ## 10. Next step
 
-The core marina is complete (v0.1.0) and the respray shop plus field-test fixes
-shipped as **v0.2.4**. Future ideas (the user's call): unique-preset variants,
-a dockmaster NPC, a phone icon, livery/gear/interior shops.
+The core marina is complete (v0.1.0), the respray shop plus field-test fixes shipped as
+**v0.2.4**, and the boat-ramp prompt/blip + saved-water-spot recall shipped as **v0.2.5**.
+The next candidate (the user's call): **paint finishes** — the original mod's gloss/metallic/
+matte finish channels (its `Paint.h` keeps the type items read-only: changing type can strip
+both paired items on channel one, so a safe build would change the finish + immediately
+re-fit the colour, or offer preset variants). After that: unique-preset variants, dockmaster
+NPC, phone icon, livery/gear/interior shops.

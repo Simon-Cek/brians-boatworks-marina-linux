@@ -23,9 +23,8 @@
 --   * respray verification is now a polling job (up to 10 s) instead of an immediate read-back -
 --     fitting items is asynchronous, so the old check falsely reported "channel 1 did not take"
 --     on a live boat. Out boats are painted live; stored boats queue the colour for next recall.
---   * recall lands the hull in WATER: the marina slip when at the marina, otherwise ~10 m in
---     front of the player (in the direction they face) with afloat verification and up to 4
---     fallback spots (a blind 4 m offset dropped her on the dock / on land).
+--   * recall lands the hull in WATER at the player's saved spot (their character's last logged
+--     position), with afloat verification and up to 4 fallback spots around it.
 --   * re-linking an old hull now teleports it to the player - a re-link used to report success
 --     while the boat was still out in the water where it drifted.
 -- 0.2.2: the store fix (2026-12-22: "store said it worked but the boat was still there"):
@@ -55,6 +54,19 @@
 --   pass, a 1.5 s grace for a queued delete to land, then straight to the hide. A boat that can
 --   be deleted is still confirmed gone inside the pass (or within a tick or two); one that the
 --   game keeps is hidden under the map in ~1.5 s instead of ~10.
+-- 0.2.5: the boat ramp + the saved water spot (2026-12-22, both field-verified):
+--   * prompt + map blip moved from the dock beside the hoist to the boat ramp south-west of
+--     it - the exact spot the player marked by standing there. The height is not hardcoded:
+--     groundZAt() snaps z to the ramp surface at runtime (MISC::GET_GROUND_Z_AND_NORMAL probe,
+--     PATH::GET_APPROX_HEIGHT_FOR_POINT fallback, then a fixed z).
+--   * recall now spawns the hull at the player's SAVED WATER SPOT (RECALL_X/Y/Z): the
+--     character position the player marked by standing in the water there, read back from
+--     this mod's own position log. This replaces two earlier attempts at "next to the
+--     player" - the ped forward vector and then the gameplay camera both landed the hull off
+--     to the right in this build - so the player chose a fixed spot instead. The game only
+--     streams hulls near the player, so the spot works when the player recalls from near it;
+--     the afloat check + fallback ring around the spot still apply.
+--   * recall logs the landing spot, so a bad spawn is diagnosable from vise.log.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -65,7 +77,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.4"
+local VERSION = "0.2.5"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -92,12 +104,11 @@ local function resaleOf(price)
     return math.floor(price * RESALE_PERCENT / 100)
 end
 
--- The marina slip just west of the hoist: the recall spot when the player is at the marina,
--- and the last-resort spot if the player ped can't be read. Away from the marina a recall
--- drops the hull ~10 m in front of the player (in the direction they face) and verifies she
--- floats (see getRecallSpot), because the game only streams vehicles in near the player - a
--- distant spot never materialises.
-local RECALL_X, RECALL_Y, RECALL_Z = -2549.0, -5792.5, 1.0
+-- The recall spawn spot: the water spot the player marked - their character's last position
+-- before they closed the game, read back from this mod's own position log (vise.log). The
+-- recall drops the hull here and verifies she floats (see getRecallSpot). NOTE: the game only
+-- streams vehicles in near the player, so this works when the player recalls from near the spot.
+local RECALL_X, RECALL_Y, RECALL_Z = -2555.5, -5789.6, -0.2
 local RECALL_HEADING = 0.0     -- radians; 0 for now, the hull floats and is steered once aboard
 local MODEL_LOAD_TIMEOUT = 15.0  -- seconds to wait for the model before giving up
 local CREATE_TIMEOUT = 10.0      -- seconds the create call may keep answering "queue busy"
@@ -381,35 +392,13 @@ local function catalogFor(model)
 end
 
 -- ---------- M3: where a recalled boat lands ----------
--- Near the player (the game only streams vehicles nearby), but in WATER. At the marina she
--- lands on the known water slip west of the hoist; away from it she materialises ~10 m straight
--- ahead of wherever the player faces (their forward vector, flattened + normalised), and the
--- spawn verifies she floats, walking her to fallback spots if she does not. (A blind 4 m offset
--- once dropped her on the dock, 2026-12-22 - hence the afloat check.) To put a boat "somewhere",
--- stand there, face the water and recall it.
+-- The player's saved water spot (RECALL_X/Y/Z - their character's last position before they
+-- closed the game, read back from this mod's position log). The hull is dropped there and the
+-- spawn verifies she floats, walking her to fallback spots around the spot if she does not.
+-- (The game only streams vehicles in near the player, so this works when the player recalls from
+-- near the spot - a spot far away never materialises.)
 local function getRecallSpot()
-    local px, py, pz = myPos()
-    if not px then return RECALL_X, RECALL_Y, RECALL_Z, "the marina slip" end
-    local dx, dy = px - MARINA_X, py - MARINA_Y
-    if dx * dx + dy * dy <= 35.0 * 35.0 then
-        return RECALL_X, RECALL_Y, RECALL_Z, "the marina slip"
-    end
-    -- Away from the marina: drop her ~10 m in front, in the direction the player faces. The
-    -- ped's forward vector, flattened to the horizontal plane and normalised, so looking
-    -- up/down does not change the ground distance. If it is unreadable or degenerate (staring
-    -- straight up/down), fall back to a spot beside the player.
-    local ped = me()
-    if ped then
-        local ok, fx, fy = pcall(vise.native.call, "ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", ped)
-        if ok and type(fx) == "number" and type(fy) == "number" then
-            local len = math.sqrt(fx * fx + fy * fy)
-            if len > 0.05 then
-                return px + (fx / len) * 10.0, py + (fy / len) * 10.0, pz + 1.0,
-                    "right in front of you"
-            end
-        end
-    end
-    return px + 8.0, py, pz + 1.0, "right next to you"
+    return RECALL_X, RECALL_Y, RECALL_Z, "your saved water spot"
 end
 
 -- Extra spots to try (in order) if the first one turns out not to float: a ring of 10 m
@@ -767,7 +756,9 @@ local function startRecall(index)
     end
     local c = catalogFor(b.model)
     local name = c and c.name or "boat"
-    local sx, sy, sz, spotName = getRecallSpot()
+    local sx, sy, sz, spotName, camYaw = getRecallSpot()
+    say(string.format("recall: landing at (%.1f, %.1f, %.1f) - %s%s", sx, sy, sz, spotName,
+        camYaw and string.format(" (look yaw %.0f deg)", camYaw) or ""))
     -- Maybe an old hull of ours never went away: re-link it instead of spawning a twin. Only a
     -- hull that is a mission entity (one WE spawned) counts - a same-model ambient boat in the
     -- water nearby is not yours. (2026-12-22: an ambient S23 CCS near the dock was re-linked and

@@ -34,7 +34,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.2.4 loaded ...`.
+`brians-marina: v0.2.5 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -57,14 +57,13 @@ See `pengvin/brians-marina/README.md` for the details.
 2. Press the prompt to open Brian's menu:
    - **Buy a boat** — browse the 28-boat catalog (paginated) and purchase with cash from
      your wallet.
-   - **My fleet** — your boats (up to 5). Recall one (it lands in the water ~10 m in front of
-     you, in the direction you're facing, or on the marina slip) or store it back at the marina.
+   - **My fleet** — your boats (up to 5). Recall one (she lands in the water at your
+     **saved spot**, see Known limits) or store it back at the marina.
    - **Sell a boat** — sell a *stored* boat for **45%** of what it cost.
    - **Respray** — **Paint a boat** in one of 61 colours (free, like the original's shop),
      or **Scan appearance** to log what a hull is currently wearing.
    - **About** — version and credits.
-3. A recalled hull lands afloat in front of you (in the direction you're facing); board it
-   and drive/sail off.
+3. A recalled hull lands afloat at your saved water spot; board it and drive/sail off.
 
 Owned boats are marked **mission entities**, so the game keeps them instead of despawning
 them. If a boat you have out is destroyed or sunk, it automatically returns to storage and
@@ -100,7 +99,8 @@ can be recalled again.
 
 - `ENABLED`: `false` switches the mod off.
 - `CATALOG`: the 28 boats (model hash, name, price).
-- `MAX_FLEET` (5), `RESALE_PERCENT` (45), `PROMPT_RANGE`, and the marina coordinates.
+- `MAX_FLEET` (5), `RESALE_PERCENT` (45), `PROMPT_RANGE`, the marina coordinates, and the
+  recall **water spot** (`RECALL_X/Y/Z` — where recalled hulls materialise).
 
 ## Known limits
 
@@ -111,11 +111,12 @@ can be recalled again.
   renders as a bare button marker.
 - `vise.gameui.save_get/save_set` are `unavailable` in this build, so the fleet uses
   `vise.storage` instead.
-- A recalled boat spawns **near the player** (the game only streams vehicles in near the
-  player, so a distant saved spot never materialises) — on the marina slip when you're at
-  the marina, otherwise ~10 m in front of you in the direction you're facing, with an
-  `IS_ENTITY_IN_WATER` check and fallback spots so she never lands on the dock or on land.
-  To bring a boat "somewhere", stand there, face the water and recall it.
+- A recalled boat spawns at your **saved water spot** (`RECALL_X/Y/Z` at the top of the
+  script — a fixed spot you marked by standing in the water there, read back from the mod's
+  own position log). The game only streams vehicles in near the player, so this works when
+  you recall **from near that spot**; a recall from far away may never surface her. An
+  `IS_ENTITY_IN_WATER` check plus fallback spots around the saved spot keep her off the dock
+  and off land.
 - Respray covers **paint** only. No livery/gear/interior shops, no phone app or dockmaster
   NPC (the original's NMVI UI has no Linux version); the scope is the core marina:
   buy / fleet / recall / store / respray / sell.
