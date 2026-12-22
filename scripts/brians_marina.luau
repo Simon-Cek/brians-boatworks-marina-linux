@@ -16,7 +16,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.4-m2"
+local VERSION = "0.2.5-m2"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -116,9 +116,15 @@ end
 -- the balance, -price spends. WALLET is pocket cash, BANK the account (the two stacks).
 local WALLET_PATHSET = 0x96F2DE61
 local BANK_PATHSET = 0x545AA73A
+-- NOTE: call() returns (value, error, ...); the balance is the FIRST return, not the second.
 local function readBalance(pathset: number): number?
-    local ok, balance = call("VISE::_ADD_CASH", "u32,i64->i64", pathset, 0)
-    if not ok or type(balance) ~= "number" or balance < 0 then
+    local balance, err = call("VISE::_ADD_CASH", "u32,i64->i64", pathset, 0)
+    if err ~= nil then
+        say("money: balance read failed: " .. tostring(err))
+        return nil
+    end
+    if type(balance) ~= "number" or balance < 0 then
+        say("money: unexpected balance value: " .. tostring(balance))
         return nil
     end
     return balance
@@ -128,7 +134,8 @@ local function getMoney()
 end
 local function credit(amount)
     if amount > 0 then
-        call("VISE::_ADD_CASH", "u32,i64->i64", WALLET_PATHSET, amount)
+        local _, err = call("VISE::_ADD_CASH", "u32,i64->i64", WALLET_PATHSET, amount)
+        if err ~= nil then say("money: credit failed: " .. tostring(err)) end
     end
 end
 -- wardrobe_shop's spend(): refuse when the balance would go down or clamps short, and put
@@ -140,9 +147,9 @@ local function spend(amount)
         return false
     end
     if before < amount then return false end
-    local ok, after = call("VISE::_ADD_CASH", "u32,i64->i64", WALLET_PATHSET, -amount)
-    if not ok or type(after) ~= "number" or after < 0 then
-        say("money: spend went down - refused")
+    local after, err = call("VISE::_ADD_CASH", "u32,i64->i64", WALLET_PATHSET, -amount)
+    if err ~= nil or type(after) ~= "number" or after < 0 then
+        say("money: spend refused (" .. tostring(err or after) .. ")")
         return false
     end
     local taken = before - after
