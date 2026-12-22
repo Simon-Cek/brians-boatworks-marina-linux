@@ -321,7 +321,7 @@ local function startRecall(index)
         say("recall: re-linked the " .. name .. " (hull " .. existing .. ")")
         return
     end
-    spawning = { idx = index, model = b.model, name = name, phase = "request", wait = 0.0 }
+    spawning = { idx = index, model = b.model, name = name, phase = "load", wait = 0.0 }
     hint(string.format("Brian is bringing out the %s...", name), 4)
     say(string.format("recall: %s (model %s) -> spot (%.1f, %.1f, %.1f) hdg %.2f",
         name, b.model, RECALL_X, RECALL_Y, RECALL_Z, RECALL_HEADING))
@@ -331,14 +331,12 @@ local function tickSpawning(dt)
     local s = spawning
     if not s then return end
     s.wait += dt
-    if s.phase == "request" then
-        call("STREAMING::REQUEST_MODEL", "u64->", s.model)
-        s.phase, s.wait = "load", 0.0
-    elseif s.phase == "load" then
+    if s.phase == "load" then
         if s.wait > MODEL_LOAD_TIMEOUT then
             failRecall("her model never loaded")
             return
         end
+        call("STREAMING::REQUEST_MODEL", "u64->", s.model) -- keep asking until it loads
         local loaded, err = call("STREAMING::HAS_MODEL_LOADED", "u64->b", s.model)
         if err == nil and loaded == true then
             s.phase, s.wait = "create", 0.0
