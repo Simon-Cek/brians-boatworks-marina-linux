@@ -82,13 +82,6 @@
 --   (vise.gameui) is present; without a bridge they go to vise.log only (the notice helper logs
 --   every message too). The mode is re-read per message, logged on change, and a refused toast
 --   falls back to the log.
--- 0.2.8: temporary menu trace (diagnostic build): every menu open logs its row count and first
---   row, every selection logs the index that arrived and the words on that row. Used to pinpoint
---   a reported "fleet menu shows the buy list" mix-up; the trace goes away once the cause is found.
--- 0.2.9: deeper menu trace (diagnostic build): the player's report + the 0.2.8 trace show every
---   selection arriving on row 1 even though A (accept) works. This build also logs the highlight
---   ListMenu tracks and every menu-control down-transition (GAME_MENU vs FRONTEND vs raw pad), so
---   vise.log shows whether up/down presses reach the module at all. Removed once the cause is found.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -99,21 +92,10 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.9"
+local VERSION = "0.2.7"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
--- v0.2.9 diagnostic: reach the menu module's own highlight + poll the raw control actions, so
--- vise.log shows whether the player's up/down presses arrive as the GAME_MENU actions ListMenu
--- reads, or as something else (frontend / raw pad). Same require name game_ui uses -> same table.
-local okLM, ListMenu = pcall(require, "list_menu_helpers")
-local TRACE_CTRL = {
-    { "GAME_UP", "INPUT_GAME_MENU_UP" }, { "GAME_DOWN", "INPUT_GAME_MENU_DOWN" },
-    { "GAME_ACCEPT", "INPUT_GAME_MENU_ACCEPT" }, { "GAME_CANCEL", "INPUT_GAME_MENU_CANCEL" },
-    { "FRONT_UP", "INPUT_FRONTEND_UP" }, { "FRONT_DOWN", "INPUT_FRONTEND_DOWN" },
-    { "PAD_UP", "INPUT_UP" }, { "PAD_DOWN", "INPUT_DOWN" },
-}
-local menuTrace = nil -- { lastHl = number, lastCtrl = { [string] = boolean } } while a menu is open
 
 -- Brian's Boat Works and Marina, KY_41: the hoist both the lift and the sling placements use
 -- (coordinates from the original mod's source).
@@ -1499,19 +1481,8 @@ local function openList(descs: { { text: string, enabled: boolean? } },
         -- VISE::_SET_TEXT_LABEL - the failure will be logged by GameUI.menu.
         rows = descs
     end
-    -- Temporary trace (v0.2.8): log every menu that opens and every selection that arrives,
-    -- with the words the mod believes it is showing. If a click lands on the wrong menu, an
-    -- out-of-range index, or words the player did not see, vise.log pinpoints which.
-    local first = descs[1] and descs[1].text or "?"
-    say(string.format("menu: open %d rows [1]=%s", #descs, first))
-    local traced = function(sel: number)
-        local d = descs[sel]
-        say(string.format("menu: select %s -> %s", tostring(sel), d and d.text or "OUT-OF-RANGE"))
-        on_select(sel)
-    end
-    local ok, err = GameUI.menu(rows, { on_select = traced })
+    local ok, err = GameUI.menu(rows, { on_select = on_select })
     if not ok then say("menu: " .. tostring(err)) end
-    if ok then menuTrace = { lastHl = -1, lastCtrl = {} } end
     return ok
 end
 
@@ -1939,29 +1910,6 @@ vise.on_tick(function(_dt: number)
     end
     if not ENABLED then return end
     if okUI then GameUI.update() end
-    -- v0.2.9 diagnostic: while a marina menu is open, log the highlight ListMenu believes is
-    -- selected and every menu-control down-transition, so vise.log shows whether the player's
-    -- up/down presses reach ListMenu as GAME_MENU actions or as something else.
-    if menuTrace then
-        if okLM and ListMenu.is_open() then
-            local hl = ListMenu.highlighted()
-            if hl ~= menuTrace.lastHl then
-                say("menu-trace: highlight -> " .. tostring(hl))
-                menuTrace.lastHl = hl
-            end
-            for _, c in ipairs(TRACE_CTRL) do
-                local oko, down = pcall(vise.native.call, "PAD::IS_CONTROL_PRESSED",
-                    "i32,u32->b", 0, vise.joaat(c[2]))
-                local isDown = oko and down == true
-                if isDown and not menuTrace.lastCtrl[c[1]] then
-                    say("menu-trace: control " .. c[1] .. " down")
-                end
-                menuTrace.lastCtrl[c[1]] = isDown
-            end
-        else
-            menuTrace = nil
-        end
-    end
     if not blipDone then makeBlip() end
     if not toldCash then
         toldCash = true
