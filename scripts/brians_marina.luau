@@ -90,6 +90,10 @@
 -- 0.3.1: the boat blip is a coords blip the tick walks to the hull - this build's
 --   MAP::BLIP_ADD_FOR_ENTITY returns no blip (2026-12-22 field test), while the coords
 --   path the marina's own blip uses works; SET_BLIP_COORDS moves it (world_nav's pattern).
+-- 0.3.2: the marina and boat blips get a real icon. This build ships no boat/dock sprite
+--   (the original's dock hash drew a placeholder box), so the mod bakes a sailboat
+--   silhouette into a custom sprite + style of its own (GameUI.map.sprite/map.style, the
+--   RGBA8-bytes path) and blips with it; a verified stock sprite is the fallback.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -100,7 +104,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.1"
+local VERSION = "0.3.2"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -117,7 +121,6 @@ local PROMPT_RANGE = 40.0      -- meters from the hoist at which the hint appear
 -- so it shows as a bare button marker; the hint below says what it is.
 local PROMPT_X, PROMPT_Y = -2554.5, -5801.3
 local RAMP_FALLBACK_Z = 1.5
-local DOCK_SPRITE = 0x7d52716d -- BLIP_LOCATION_DOCK, the original's marina blip sprite
 
 local MAX_FLEET = 5            -- the original's maxVessels
 local PAGE_SIZE = 10           -- boats per catalog page (menu holds 12 rows: + prev + next)
@@ -349,6 +352,110 @@ local function moneyText(n)
     return "$" .. out
 end
 
+-- ---------- boat map icon (a custom blip sprite baked from embedded pixels) ----------
+-- This build ships no boat/dock/marina blip sprite: the 2026-12-22 sweep of the verified sprite
+-- registry (scripts/lib/game_ui_sprites.luau, dumped from live game blips) found none, and the
+-- original mod's dock hash draws as a placeholder box here. So the marina bakes its own - a small
+-- sailboat silhouette stored as string art and expanded to the width*height*4 RGBA8 byte string
+-- GameUI.map.sprite wants. The sprite is wrapped in a blip style of this mod's (the documented
+-- custom-sprite flow, the one Jason's House uses); if any step is unsupported the blips fall back
+-- to a verified stock sprite, so they still draw a real icon instead of a box.
+local BOAT_ICON_ART = {
+    "................................",
+    "................................",
+    "................................",
+    "................................",
+    "................####............",
+    "................###.............",
+    "................####............",
+    "................####............",
+    "................#####...........",
+    "................######..........",
+    "................######..........",
+    "................#######.........",
+    "................########........",
+    "................########........",
+    "................#########.......",
+    "................#########.......",
+    "............##########..........",
+    "............#.#.#.#.##..........",
+    "............#.#.#.#.##..........",
+    "............#.#.#.#.##..........",
+    "............##############......",
+    ".......###################......",
+    ".......###################......",
+    "........#################.......",
+    "........#################.......",
+    ".........###############........",
+    "..........#############.........",
+    "............#########...........",
+    "................................",
+    "................................",
+    "................................",
+    "................................",
+}
+local BOAT_ICON_W = 32
+local BOAT_ICON_H = 32
+local BOAT_ICON_CLEAR = string.char(0, 0, 0, 0)         -- transparent pixel
+local BOAT_ICON_SOLID = string.char(255, 255, 255, 255) -- white silhouette; the game tints it
+
+-- Expands the string art to the RGBA8 byte string map.sprite expects (#BOAT_ICON_W *
+-- #BOAT_ICON_H * 4 bytes). "#" is the silhouette; anything else is transparent.
+local function expandBoatIcon()
+    local parts = table.create(#BOAT_ICON_ART * BOAT_ICON_W)
+    for _, row in ipairs(BOAT_ICON_ART) do
+        for i = 1, #row do
+            local px = BOAT_ICON_CLEAR
+            if row:sub(i, i) == "#" then
+                px = BOAT_ICON_SOLID
+            end
+            parts[#parts + 1] = px
+        end
+    end
+    return table.concat(parts)
+end
+
+-- A stock sprite from this build's verified registry (blip_garage), used only if the custom icon
+-- cannot be baked - it at least draws a real icon instead of the placeholder box.
+local MARINA_FALLBACK_SPRITE = 0x79B23F08
+
+-- Bakes the boat sprite and wraps it in a style of this mod's, once, and hands back the style hash
+-- for map.blip. Returns nil (and logs why) when the bridge cannot do custom sprites.
+local marinaStyleId = nil
+local marinaStyleTried = false
+local function getMarinaBlipStyle()
+    if marinaStyleTried then
+        return marinaStyleId
+    end
+    marinaStyleTried = true
+    if not okUI then
+        return nil
+    end
+    local ok, spriteHash, serr = pcall(GameUI.map.sprite, "brians_marina_boat",
+        { rgba = expandBoatIcon(), width = BOAT_ICON_W, height = BOAT_ICON_H })
+    if not ok then
+        say("boat icon: sprite bake error: " .. tostring(spriteHash))
+        return nil
+    end
+    if spriteHash == nil then
+        say("boat icon: sprite bake refused: " .. tostring(serr))
+        return nil
+    end
+    local ok2, styleHash, sterr = pcall(GameUI.map.style, "brians_marina_boat", { sprite = spriteHash })
+    if not ok2 then
+        say("boat icon: style error: " .. tostring(styleHash))
+        return nil
+    end
+    if styleHash == nil then
+        say("boat icon: style refused: " .. tostring(sterr))
+        return nil
+    end
+    marinaStyleId = styleHash
+    say(string.format("boat icon: sailboat sprite baked (sprite %s, style %s)",
+        tostring(spriteHash), tostring(styleHash)))
+    return styleHash
+end
+
 -- ---------- map blip ----------
 local blipDone = false
 local blipId = nil
@@ -359,10 +466,16 @@ local function makeBlip()
         return
     end
     local coords = { x = PROMPT_X, y = PROMPT_Y, z = groundZAt(PROMPT_X, PROMPT_Y, RAMP_FALLBACK_Z) }
-    local id, err = GameUI.map.blip(coords, { sprite = DOCK_SPRITE, text = "Brian's Boatworks" })
-    if not id then
-        say("dock-sprite blip failed (" .. tostring(err) .. "), trying a plain one")
-        id, err = GameUI.map.blip(coords, { text = "Brian's Boatworks" })
+    local style = getMarinaBlipStyle()
+    local id, err
+    if style ~= nil then
+        id, err = GameUI.map.blip(coords, { style = style, text = "Brian's Boatworks" })
+        if id == nil then
+            say("map blip: styled blip refused (" .. tostring(err) .. "), using a stock marker")
+        end
+    end
+    if id == nil then
+        id, err = GameUI.map.blip(coords, { sprite = MARINA_FALLBACK_SPRITE, text = "Brian's Boatworks" })
     end
     blipId = id
     say("map blip: " .. tostring(id) .. (err and (" (" .. tostring(err) .. ")") or ""))
@@ -561,10 +674,9 @@ end
 -- test proved MAP::BLIP_ADD_FOR_ENTITY returns no blip on this build, so the blip is a coords blip
 -- (the path the marina's own dock blip uses) that the tick walks to her hull with
 -- MAP::SET_BLIP_COORDS - the same move-blip call VISE's world_nav library uses. It dies with her
--- when she is stored, destroyed, or replaced. BOAT_SPRITE reuses the marina's nautical dock icon -
--- the one water sprite verified working on this build - with the boat's name as its label; swap it
--- here if a boat-specific icon is ever identified.
-local BOAT_SPRITE = 0x7d52716d
+-- when she is stored, destroyed, or replaced. The icon is the marina's baked sailboat sprite
+-- (getMarinaBlipStyle), labelled with the boat's name; if the custom sprite is unavailable it
+-- falls back to a verified stock sprite so a real icon still draws.
 local activeBlipId = nil   -- the map blip id tracking the boat that is out
 local activeBlipRec = nil  -- the fleet record that blip belongs to
 local blipMoveT = 0.0      -- tick accumulator for the follow step
@@ -594,7 +706,15 @@ local function makeActiveBlip(rec, name)
         say("boat blip: could not read the " .. tostring(name) .. "'s position - no tag")
         return
     end
-    local id, err = GameUI.map.blip({ x = hx, y = hy, z = hz }, { sprite = BOAT_SPRITE, text = name })
+    local coords = { x = hx, y = hy, z = hz }
+    local style = getMarinaBlipStyle()
+    local id, err
+    if style ~= nil then
+        id, err = GameUI.map.blip(coords, { style = style, text = name })
+    end
+    if id == nil then
+        id, err = GameUI.map.blip(coords, { sprite = MARINA_FALLBACK_SPRITE, text = name })
+    end
     if id then
         activeBlipId = id
         activeBlipRec = rec

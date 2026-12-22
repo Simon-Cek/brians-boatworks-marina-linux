@@ -190,6 +190,16 @@ sold boat walks back onto the list (this was the user's backlog request);
 dies with her when stored; (3) only one boat out at a time — recalling a new
 one puts the current one away first (refused if the player is still aboard).
 
+**v0.3.1 / v0.3.2 — blip fixes (built 2026-12-22, pending field test):** the
+entity-following blip native (`MAP::BLIP_ADD_FOR_ENTITY`) returns no blip on this
+build, so the boat blip became a coords blip the tick walks to the hull
+(`SET_BLIP_COORDS`, world_nav's pattern). Field test then showed both blips drawing
+as placeholder boxes: the original mod's dock sprite hash (`0x7d52716d`) does not
+exist here, and a sweep of the verified sprite registry found no boat/dock/marina
+icon at all. v0.3.2 bakes a sailboat silhouette into a custom sprite + style of the
+mod's own (`GameUI.map.sprite` / `map.style`, the RGBA8-bytes path) and blips with
+it; a verified stock sprite is the fallback if the bridge refuses custom sprites.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
