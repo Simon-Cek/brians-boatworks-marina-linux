@@ -1,0 +1,23 @@
+[package]
+name = "brians-marina"
+description = "Brian's Boatworks & Marina (Linux remake): PengVIn bridge package that stages the mod's Luau script into VISE"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# Built as part of (or next to) a PengVIn mod-browser source tree that has sdk/pengvin-mod and
+# vise-bridge beside it, like every other VISE script mod. See README.md for the standalone build.
+[dependencies]
+pengvin-mod = { path = "../sdk/pengvin-mod" }
+vise-bridge = { path = "../vise-bridge" }
+
+[profile.quick]
+inherits = "release"
+lto = "off"
+incremental = true
+
+[workspace]

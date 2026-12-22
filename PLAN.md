@@ -139,7 +139,7 @@ Generation counter + version prefix, same robustness rules as Jason's House
 brians-boatworks-marina-linux/
 ├── PLAN.md                  ← this file
 ├── README.md                ← install, controls, credits (written in M5)
-├── LICENSE                  ← MIT (our code); see §9 credits note
+├── LICENSE                  ← GPL-3.0-or-later (our code); see §9 credits note
 ├── scripts/
 │   └── brians_marina.luau   ← the mod
 ├── pengvin/
@@ -185,7 +185,8 @@ Later (your call): respray, unique-preset variants, dockmaster NPC, phone icon.
   45% resale rate and fleet cap are carried over as game/economy facts with
   credit: *"Boat catalog and economy inspired by Brian's Boatworks & Marina
   by sjackp."*
-- Our code: MIT.
+- Our code: GPL-3.0-or-later (same as Jason's House — the PengVIn `vise-bridge` crate this
+  package links against is GPL-3.0-or-later).
 - Game natives/hashes: from the game itself / VISE profile (source noted in
   the profile file).
 
