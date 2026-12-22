@@ -1,0 +1,49 @@
+Brian's Boatworks & Marina (Linux) - boat catalog provenance
+==============================================================
+
+This file records the game/economy *facts* the mod carries over from the
+original Windows mod. It is data, not code: model hashes, display names and
+purchase prices. The mod's Luau/Rust source is 100% original.
+
+Source: the boat catalog table in the original mod's src/BoatCatalog.inc
+(BuckMe registration prices). Original mod (c) 2026 sjackp, all rights
+reserved - Brian's Boatworks & Marina (Windows-only). No code was copied;
+these entries are facts about the game's boat models and the original's economy.
+
+The 28 standard boats below are the mod's CATALOG (cheapest first). The
+original also ships unique/preset paint variants, which are out of scope for
+this 'core marina' remake. Prices are what Brian charges; he buys a stored boat
+back for 45% of its price (RESALE_PERCENT in the script).
+
+ #  model hash               price  name
+--  ------------------ ---------  ----------------
+ 1  0x590417B30B283C70         750  Kayak
+ 2  0x56A1339AB42CC155       7,500  Azure
+ 3  0x22E9AE3CD4DC5EFF      10,000  Hydroblast
+ 4  0x5C11A6E01395A464      12,500  Sedna
+ 5  0xAF87F68524660D3C      12,500  L20S
+ 6  0xC82C4ABAAC7897A2      15,000  S23 CCS
+ 7  0x10880FEC5B245C35      20,000  Airboat 09
+ 8  0x743D62FABE07D567      22,500  Hemming
+ 9  0xCA0D7CD291657C2A      25,000  Como
+10  0x4788466D317AC90C      27,500  L35P
+11  0xFA7E8F53297907DC      30,000  Tao
+12  0x32C29D59D28ACF7A      35,000  Nepa
+13  0x1894B0C683E7E218      40,000  Squalo
+14  0x9B5FFA9D722EF2D7      45,000  Rhode
+15  0x1D607A69053F1E1D      45,000  Sea Enchantress
+16  0x14B868D41CBF2B96      50,000  Fortune
+17  0xEB823EA1DAEE0460      65,000  Cretacean
+18  0xBACEFD457E065833      65,000  Marquis
+19  0x786497C08FD081F8      75,000  Pontoon
+20  0xEED924E131E0F119      85,000  Speeder 700 GT
+21  0xE8C66FF6F335D9C2      95,000  Clarion
+22  0x59428F74A4FF74E6      95,000  Shasa
+23  0xC5BD523449A93C6F     100,000  Flatdeck
+24  0x0AF5430C4343839E     150,000  Blade 500
+25  0x132AA45AE110FEDB     175,000  Torlan
+26  0x7929BE798B1D0469     350,000  CB69
+27  0x253F459366E7DC59     600,000  Dibnah
+28  0x13BE53D008CE965F     750,000  Yakuruna
+
+Total: 28 boats.

@@ -8,7 +8,7 @@
 | Original | https://github.com/sjackp/brians-boatworks-marina (Windows-only DLL + ViceHook plugin + NMVI UI) |
 | Target | PengVIn on Ubuntu, GTA VI Xbox 1.0.2.1 (`gameBuild 1794606036`) |
 | Approach | **New Linux-native mod** (VISE Luau script + PengVIn package), not a port |
-| Status | M1–M3 built & verified in game. M4 (sell at 45% + polish) built, awaiting in-game test. Then M5 (docs). |
+| Status | **Complete.** M1–M4 built & verified in game; M5 docs done. Released as **v0.1.0**. |
 
 ---
 
@@ -149,13 +149,17 @@ in M3); everything starts `stored`.
 ```
 brians-boatworks-marina-linux/
 ├── PLAN.md                  ← this file
-├── README.md                ← install, controls, credits (written in M5)
+├── README.md                ← install, controls, credits
 ├── LICENSE                  ← GPL-3.0-or-later (our code); see §9 credits note
 ├── scripts/
 │   └── brians_marina.luau   ← the mod
 ├── pengvin/
-│   ├── Cargo.toml           ← path deps ../sdk/pengvin-mod + ../vise-bridge, toolchain 1.100.1
-│   └── src/lib.rs           ← GenericViseMod bridge (copied pattern from jasons-house)
+│   └── brians-marina/      ← the installable PengVIn package:
+│       ├── mod.toml        ← mod manifest (enabled = true)
+│       ├── libbrians_marina.so  ← prebuilt bridge (bundled so the repo installs as-is)
+│       ├── Cargo.toml      ← path deps ../sdk/pengvin-mod + ../vise-bridge, toolchain 1.100.1
+│       ├── src/lib.rs      ← GenericViseMod bridge (copied pattern from jasons-house)
+│       └── README.md       ← package-level install/build notes
 └── data/
     └── boat_catalog.txt     ← converted source data + provenance note
 ```
@@ -173,8 +177,8 @@ VISE's live reload + `vise.log` make the fix loop fast.
 | M1 | **Skeleton**: package builds, installs, enables; blip at marina; prompt near hoist; menu opens with placeholder | blip visible on map; prompt appears at the marina; menu opens |
 | M2 | **Catalog + buy**: paginated catalog, purchase flow, cash deduction (`VISE::_ADD_CASH`), fleet persisted in `vise.storage` | ✅ **verified in game** — buy a boat; money decreases; quit + reload → fleet still owned |
 | M3 | **Recall + store**: spawn state machine, mission-entity, store flow, cap 5 | ✅ **verified in game** — recall brings the boat out right next to the player; board it; store it. Hulls are found via `GET_PED_NEARBY_VEHICLES` enumeration; the spawn is next to the player because distant coords never stream in. |
-| M4 | **Sell + polish**: sell at 45%, hints everywhere, edge cases (boat destroyed while active, mod unload cleanup) | sell a boat → +45% refund; destroy your active boat → record handled sanely |
-| M5 | **Docs**: README (install/controls/credits), commit, tag v0.1.0 | — |
+| M4 | **Sell + polish**: sell at 45%, hints everywhere, edge cases (boat destroyed while active, mod unload cleanup) | ✅ **verified in game** — sell a stored boat → +45% refund; destroyed boats return to storage; unload cleans up prompt/blip |
+| M5 | **Docs**: README (install/controls/credits), LICENSE, catalog provenance, tag v0.1.0 | ✅ **done** — README + LICENSE + `data/boat_catalog.txt`; tagged `v0.1.0` (no in-game test needed) |
 
 Later (your call): respray, unique-preset variants, dockmaster NPC, phone icon.
 
@@ -204,5 +208,5 @@ Later (your call): respray, unique-preset variants, dockmaster NPC, phone icon.
 
 ## 10. Next step
 
-**Your approval of this plan** → M1 skeleton (package + blip + prompt +
-placeholder menu), installed and enabled, then you test.
+All milestones are complete and the mod is released as **v0.1.0**. Future ideas
+(the user's call): respray, unique-preset variants, a dockmaster NPC, a phone icon.

@@ -1,4 +1,4 @@
--- Brian's Boatworks & Marina - Linux remake, v0.4.0 (M4: sell + polish)
+-- Brian's Boatworks & Marina - Linux remake, v0.1.0 (first release: buy, recall, store, sell)
 -- The original mod (c) 2026 sjackp is Windows-only (DLL + ViceHook + NMVI UI); this is an
 -- independent Linux implementation for PengVIn + VISE. The boat catalog, prices, 45% resale
 -- rate and fleet-of-5 economy are inspired by the original; see PLAN.md for the roadmap.
@@ -9,7 +9,7 @@
 --   Spawning follows leonida-patrol's proven VISE path: REQUEST_MODEL -> HAS_MODEL_LOADED ->
 --   VISE::_CREATE_VEHICLE (retry while it answers 0) -> find the hull via GET_PED_NEARBY_VEHICLES
 --   enumeration -> mark it a mission entity so the game keeps it.
--- M4 (this build): sell a stored boat for 45% of what it cost (with a confirmation); a boat
+-- M4 (done): sell a stored boat for 45% of what it cost (with a confirmation); a boat
 --   destroyed while out returns to storage; prompt/blip/fleet are cleaned up on mod unload.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
@@ -21,7 +21,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.4.0-m4"
+local VERSION = "0.1.0"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
