@@ -82,6 +82,11 @@
 --   (vise.gameui) is present; without a bridge they go to vise.log only (the notice helper logs
 --   every message too). The mode is re-read per message, logged on change, and a refused toast
 --   falls back to the log.
+-- 0.3.0: one-boat marina rules (2026-12-22): (1) the buy list only shows hulls you do not
+--   already own - one ownership per model, and a sold boat walks back onto the list; (2) a boat
+--   that is out gets a map blip pinned to her hull (the dock sprite, named after her) that follows
+--   her and dies with her when she is stored; (3) only one boat is out at a time - recalling a new
+--   one puts the current one away first (refused if the player is still aboard her).
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -92,7 +97,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.7"
+local VERSION = "0.3.0"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -455,6 +460,14 @@ local function catalogFor(model)
         if c.model == model then return c end
     end
 end
+-- True when this model is already in the fleet: Brian sells one of each hull, and a sold boat
+-- walks back onto the buy list.
+local function isOwned(model)
+    for _, b in ipairs(fleet) do
+        if b.model == model then return true end
+    end
+    return false
+end
 
 -- ---------- M3: where a recalled boat lands ----------
 -- The player's saved water spot (RECALL_X/Y/Z - their character's last position before they
@@ -538,6 +551,45 @@ local function hullTag(h)
         parts[i] = string.format("%02X", string.byte(h, i))
     end
     return "0x" .. table.concat(parts)
+end
+
+-- ---------- boat blip (the icon that marks the one boat out on the water) ----------
+-- A recalled boat gets a blip pinned to her hull, so the player can always find her on the map.
+-- The blip rides the entity (MAP::BLIP_ADD_FOR_ENTITY), so it follows her wherever she goes and
+-- dies with her when she is stored. BOAT_SPRITE reuses the marina's nautical dock icon - the one
+-- water sprite verified working on this build - with the boat's name as its label; swap it here if
+-- a boat-specific icon is ever identified.
+local BOAT_SPRITE = 0x7d52716d
+local activeBlipId = nil  -- the map blip id tracking the boat that is out
+local activeBlipRec = nil -- the fleet record that blip belongs to
+
+-- Drops the out-boat's blip. `rec` limits the drop to that boat's blip; nil drops whatever is
+-- tracked. Only one boat is out at a time, so there is at most one blip to drop.
+local function clearActiveBlip(rec)
+    if activeBlipId == nil then return end
+    if rec ~= nil and activeBlipRec ~= rec then return end
+    if okUI then
+        local ok, err = GameUI.map.remove_blip(activeBlipId)
+        if not ok then say("boat blip: remove failed: " .. tostring(err)) end
+    end
+    activeBlipId = nil
+    activeBlipRec = nil
+end
+
+-- Pins a blip to the out boat's hull. Replaces any existing boat blip first - one boat out at a
+-- time means one blip on the map, never a pile of them.
+local function makeActiveBlip(rec, name)
+    if not okUI then return end
+    clearActiveBlip()
+    if rec == nil or rec.veh == nil or not entityExists(rec.veh) then return end
+    local id, err = GameUI.blip({ entity = rec.veh, sprite = BOAT_SPRITE, text = name })
+    if id then
+        activeBlipId = id
+        activeBlipRec = rec
+        say("boat blip: the " .. tostring(name) .. " is tagged on the map (id " .. tostring(id) .. ")")
+    else
+        say("boat blip: could not tag the " .. tostring(name) .. ": " .. tostring(err))
+    end
 end
 
 -- ---------- respray core (equipment paint, the original mod's system) ----------
@@ -993,6 +1045,7 @@ local function reconcileFleet()
                 c and c.name or "boat", hullTag(b.veh)))
             b.state = "s"
             b.veh = nil
+            clearActiveBlip(b)
             changed = true
         elseif b.state == "s" and b.veh and not entityExists(b.veh) then
             -- A record still holding a hull that is no longer there (e.g. the script reloaded
@@ -1030,6 +1083,32 @@ local function startRecall(index)
         notice("That boat is already out on the water.", 4)
         return
     end
+    -- One boat on the water at a time: if another hull is already out, Brian puts her away
+    -- before bringing this one out. If the player is still aboard that boat, refuse rather
+    -- than strand them mid-water.
+    local activeIdx = nil
+    for i, ob in ipairs(fleet) do
+        if i ~= index and ob.state == "a" and ob.veh and entityExists(ob.veh) then
+            activeIdx = i
+            break
+        end
+    end
+    if activeIdx then
+        local ob = fleet[activeIdx]
+        local oc = catalogFor(ob.model)
+        local oname = oc and oc.name or "boat"
+        local drv = call("VEHICLE::GET_DRIVER_OF_VEHICLE", "h->h", ob.veh)
+        local ped = me()
+        if drv ~= nil and ped ~= nil and drv == ped then
+            notice(string.format("Step out of the %s first - Brian will bring another out after.", oname), 5)
+            return
+        end
+        ob.state = "s"
+        saveFleet()
+        clearActiveBlip(ob)
+        startDelete(ob.veh, oname, ob)
+        say(string.format("recall: putting the %s away first - one boat at a time", oname))
+    end
     local c = catalogFor(b.model)
     local name = c and c.name or "boat"
     local sx, sy, sz, spotName, camYaw = getRecallSpot()
@@ -1045,6 +1124,7 @@ local function startRecall(index)
             b.state = "a"
             b.veh = existing
             saveFleet()
+            makeActiveBlip(b, name)
             -- An old hull of ours still out there: bring it to the player. (2026-12-22: a
             -- re-link reported the recall done while the boat was still in the water elsewhere.)
             local moved = moveHullTo(existing, sx, sy, sz)
@@ -1142,6 +1222,7 @@ local function tickSpawning(dt)
                 b.state = "a"
                 b.veh = hull
                 saveFleet()
+                makeActiveBlip(b, s.name)
                 if b.finish then
                     startFinishFromRecord(hull, s.name, b.finish, b.paint)
                 elseif b.paint then
@@ -1179,6 +1260,7 @@ local function storeBoat(index)
     if b.state ~= "a" or not b.veh or not entityExists(b.veh) then
         b.state = "s"
         b.veh = nil
+        clearActiveBlip(b)
         saveFleet()
         notice(string.format("The %s is already at the marina.", name), 4)
         return
@@ -1194,6 +1276,7 @@ local function storeBoat(index)
     -- forgetting the hull early is how a standing boat becomes an untracked orphan.
     b.state = "s"
     saveFleet()
+    clearActiveBlip(b)
     startDelete(b.veh, name, b)
     notice(string.format("Brian is storing the %s...", name), 3)
 end
@@ -1488,6 +1571,10 @@ end
 
 -- ---------- menus ----------
 local function tryBuy(boat)
+    if isOwned(boat.model) then
+        notice(string.format("You already have a %s - Brian keeps one of each hull.", boat.name), 5)
+        return
+    end
     if #fleet >= MAX_FLEET then
         notice("Your fleet is full (" .. MAX_FLEET .. "/" .. MAX_FLEET .. ").", 4)
         return
@@ -1520,19 +1607,30 @@ end
 
 local function openBuyMenu(page)
     page = page or 1
+    -- Only hulls Brian does not already have in your fleet: one ownership per model, and a sold
+    -- boat walks back onto this list. Pagination runs on this filtered list, not the raw catalog.
+    local list = {}
+    for _, b in ipairs(CATALOG) do
+        if not isOwned(b.model) then table.insert(list, b) end
+    end
     local descs = {}
+    if #list == 0 then
+        table.insert(descs, { text = "You own every boat Brian has - sell one to buy it again." })
+        openList(descs, function() end)
+        return
+    end
     local first = (page - 1) * PAGE_SIZE + 1
-    local last = math.min(first + PAGE_SIZE - 1, #CATALOG)
+    local last = math.min(first + PAGE_SIZE - 1, #list)
     for i = first, last do
-        local b = CATALOG[i]
+        local b = list[i]
         table.insert(descs, { text = string.format("%s - %s", b.name, moneyText(b.price)) })
     end
     table.insert(descs, { text = "Previous page", enabled = page > 1 })
-    table.insert(descs, { text = "Next page", enabled = last < #CATALOG })
+    table.insert(descs, { text = "Next page", enabled = last < #list })
     local boatRows = last - first + 1 -- the nav rows sit right after the boat rows
     openList(descs, function(index: number)
         if index <= boatRows then
-            local boat = CATALOG[first + index - 1]
+            local boat = list[first + index - 1]
             openList({
                 { text = string.format("Buy the %s for %s", boat.name, moneyText(boat.price)) },
                 { text = "Back" },
@@ -1541,7 +1639,7 @@ local function openBuyMenu(page)
             end)
         elseif index == boatRows + 1 and page > 1 then
             openBuyMenu(page - 1)
-        elseif index == boatRows + 2 and last < #CATALOG then
+        elseif index == boatRows + 2 and last < #list then
             openBuyMenu(page + 1)
         end
     end)

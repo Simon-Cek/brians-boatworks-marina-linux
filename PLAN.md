@@ -183,9 +183,12 @@ VISE's live reload + `vise.log` make the fix loop fast.
 | M7 | **Boat ramp + saved water spot** (post-v0.2.4): prompt + blip moved to the boat ramp SW of the hoist (the spot the player marked; z ground-snapped at runtime); recall now spawns the hull at the player's **saved water spot** (`RECALL_X/Y/Z`, the character position read back from the mod's own position log) after direction-aware spawning (ped forward vector, then gameplay camera) kept landing the hull off to the right in this build | ✅ **verified in game** — prompt/blip at the ramp; recall surfaces the hull at the saved spot, afloat. Released as **v0.2.5** |
 | M8 | **Paint finishes** (post-v0.2.5): a two-step respray picker — after picking a boat, **Colour** (61 swatches) or **Finish** (gloss / metallic / matte metallic), each with its own list. Finish is the original's separate five-type-channel layer. The 2026-12-22 read-only scan proved each channel's three type items share one slot on this build (`C22B0BD3 / 1FD596CB / DD9E4400 / 6791DBB5 / FD5446D9`) and that boats ship wearing gloss on ch1–3; it also proved `_IS_MOD_INSTALLED_ON_VEHICLE` answers "is the slot occupied", not "is this item fitted". Because changing a type can strip the paired colour on channel one (the original kept the layer read-only for that reason), a finish change is one phased job: swap the type items → settle → re-fit the colour the boat was wearing → verify both → auto-rollback (original type items back, record rolled back) if the colour does not come back. Finishes persist per boat (`vise.storage` fleet record) and re-apply on recall | ✅ **verified in game** — live + stored finishes take, colour survives the swap, picker confirmed by the player. Released as **v0.2.6** |
 
-**Backlog (user-requested, 2026-12-22):** a boat the player owns should be
-removed from the **buy** list until it is sold again — no buying duplicates of
-a boat that is already in the fleet.
+**v0.3.0 — one-boat marina rules (built 2026-12-22, pending field test):**
+(1) the buy list shows only hulls you don't own — one ownership per model, a
+sold boat walks back onto the list (this was the user's backlog request);
+(2) a boat that is out gets a map blip pinned to her hull that follows her and
+dies with her when stored; (3) only one boat out at a time — recalling a new
+one puts the current one away first (refused if the player is still aboard).
 
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
@@ -222,13 +225,17 @@ The core marina is complete (v0.1.0), the respray shop plus field-test fixes shi
 — M8 above — with the phased swap + auto colour-restore job the read-only scan made safe,
 behind a Colour/Finish picker; field-verified by the player.
 
-**Active (2026-12-22 evening):** the player reports the fleet/sell menus showing
-buy-list content and a click offering "Buy the Kayak". Static analysis ruled out
-the v0.2.7 notice diff, fleet storage, dispatch errors, and the VISE lib (the
-evening's working picker test ran on the same lib). **v0.2.8** is a temporary
-diagnostic build: every menu open logs its rows/first row, every selection logs
-the arriving index and that row's words, so vise.log pinpoints the divergence.
-The trace comes out once the cause is found.
+**Resolved (2026-12-22 evening):** the "fleet menu shows the buy list" report was traced
+with temporary diagnostic builds (v0.2.8/v0.2.9, removed once identified). The cause was not
+the script — the trace confirmed navigation (GAME_MENU_DOWN), row selection and the fleet
+menu's contents all work when input reaches the menu module; in the failing session every
+selection arrived on row 1, i.e. the up/down presses were not registering there. Input-side,
+not a mod problem. v0.2.7 (compact notices) field-verified and tagged.
+
+**v0.3.0 (built 2026-12-22, pending field test):** one-boat marina rules — the buy list
+shows only hulls you do not own (one ownership per model, reappears after a sale), a blip
+follows the boat that is out on the map and dies with her when stored, and recalling a new
+boat puts the current one away first (refused if the player is still aboard her).
 
 Next candidates (the user's
 call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
