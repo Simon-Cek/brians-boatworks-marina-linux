@@ -8,7 +8,7 @@
 | Original | https://github.com/sjackp/brians-boatworks-marina (Windows-only DLL + ViceHook plugin + NMVI UI) |
 | Target | PengVIn on Ubuntu, GTA VI Xbox 1.0.2.1 (`gameBuild 1794606036`) |
 | Approach | **New Linux-native mod** (VISE Luau script + PengVIn package), not a port |
-| Status | **Core complete + respray + finishes.** M1–M5 done (v0.1.0); M6 added the respray/paint shop and the field-test fixes (v0.2.4); M7 moved the prompt/blip to the boat ramp and the recall to the player's saved water spot (v0.2.5); M8 added paint finishes with verified swap + auto colour restore behind a Colour/Finish picker (v0.2.6). All verified in game. |
+| Status | **Core complete + respray + finishes.** M1–M5 done (v0.1.0); M6 added the respray/paint shop and the field-test fixes (v0.2.4); M7 moved the prompt/blip to the boat ramp and the recall to the player's saved water spot (v0.2.5); M8 added paint finishes with verified swap + auto colour restore behind a Colour/Finish picker (v0.2.6); v0.2.7 replaced the screen-blocking hint banner with compact toast notices (log-only when no native bridge). M1–M8 verified in game. |
 
 ---
 

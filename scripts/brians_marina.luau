@@ -77,6 +77,11 @@
 --   2026-12-22 scan proved each channel's three type items share one slot on this build
 --   (C22B0BD3 / 1FD596CB / DD9E4400 / 6791DBB5 / FD5446D9) and that boats ship wearing gloss
 --   on channels 1-3. Finishes persist per boat and are re-applied on recall.
+-- 0.2.7: compact notices (2026-12-22): the big hint banner that blocked the screen for seconds
+--   is gone. Messages go out as the game's own compact toast notices when the native bridge
+--   (vise.gameui) is present; without a bridge they go to vise.log only (the notice helper logs
+--   every message too). The mode is re-read per message, logged on change, and a refused toast
+--   falls back to the log.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -87,7 +92,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.6"
+local VERSION = "0.2.7"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -294,8 +299,39 @@ local function groundZAt(x, y, fb)
     end
     return fb
 end
-local function hint(text, secs)
-    if okUI then GameUI.hint("BRIAN'S BOATWORKS", text, secs or 4) end
+-- ---------- notices (compact toast when the bridge has one, silent log when it doesn't) ----------
+-- The old GameUI.hint box was a big banner that blocked the screen for seconds - the player
+-- hates it, so it is gone. Messages now go out as the game's own compact toast notices when
+-- the native bridge (vise.gameui, compiled into libvise.so) is present; without a bridge they
+-- go to vise.log only - every call site already says() the same information. The mode is
+-- re-read per message (GameUI.update refreshes the capabilities every tick, and the bridge
+-- can appear after the script loads), logged whenever it changes, and a toast the bridge
+-- refuses falls back to the log so nothing is ever silently lost.
+local noticeMode = nil -- "toast" | "log" | nil (not resolved yet)
+
+local function notice(text, secs)
+    local mode = "log"
+    if okUI and type(GameUI.capabilities) == "table"
+        and GameUI.capabilities.notice_kinds == "native" then
+        mode = "toast"
+    end
+    if mode ~= noticeMode then
+        noticeMode = mode
+        if mode == "toast" then
+            say("ui: native notice bridge found - messages go out as compact toasts")
+        else
+            say("ui: no native notice bridge - the hint banner is removed, messages go to vise.log only")
+        end
+    end
+    if mode == "toast" then
+        local id, err = GameUI.notice("toast", "Brian's Boatworks", text, { seconds = secs or 4 })
+        if id == false or id == nil then
+            say("ui: toast refused (" .. tostring(err) .. ") - logged instead: " .. text)
+        end
+    else
+        -- No bridge: the banner is gone, but the words still reach vise.log so nothing is lost.
+        say("ui: " .. text)
+    end
 end
 local function moneyText(n)
     if type(n) ~= "number" then return "$???" end
@@ -557,19 +593,19 @@ local function tickPaint(_dt: number)
     if not entityExists(j.veh) then
         paintJob = nil
         say(string.format("respray: the %s went away mid-respray - the colour is saved for her next recall", j.name))
-        hint(string.format("The %s went away - the colour is saved for her next recall.", j.name), 5)
+        notice(string.format("The %s went away - the colour is saved for her next recall.", j.name), 5)
         return
     end
     if paintAllMatch(j.veh, j.idx) then
         paintJob = nil
         say(string.format("respray: the %s is now %s (swatch %d)", j.name, PAINT_NAMES[j.idx], j.idx))
-        hint(string.format("The %s is now in %s. Looking sharp.", j.name, PAINT_NAMES[j.idx]), 5)
+        notice(string.format("The %s is now in %s. Looking sharp.", j.name, PAINT_NAMES[j.idx]), 5)
         return
     end
     if j.wait > 10.0 then
         paintJob = nil
         say(string.format("respray: the %s could not take %s (swatch %d): it never showed up", j.name, PAINT_NAMES[j.idx], j.idx))
-        hint(string.format("The %s refused that paint - the game never showed it.", j.name), 6)
+        notice(string.format("The %s refused that paint - the game never showed it.", j.name), 6)
     end
 end
 
@@ -719,7 +755,7 @@ local function tickFinishJob(_dt: number)
     if not entityExists(j.veh) then
         finishJob = nil
         say(string.format("finish: the %s went away mid-finish - her record keeps the finish for the next recall", j.name))
-        hint(string.format("The %s went away - the finish is saved for her next recall.", j.name), 5)
+        notice(string.format("The %s went away - the finish is saved for her next recall.", j.name), 5)
         return
     end
     if j.phase == "finish" then
@@ -745,9 +781,9 @@ local function tickFinishJob(_dt: number)
             finishJob = nil
             say(string.format("finish: the %s wears %s and her colour verified", j.name, FINISH_NAMES[j.idx]))
             if j.swapped then
-                hint(string.format("The %s is now in %s finish. Looking sharp.", j.name, FINISH_NAMES[j.idx]), 5)
+                notice(string.format("The %s is now in %s finish. Looking sharp.", j.name, FINISH_NAMES[j.idx]), 5)
             else
-                hint(string.format("The %s already wears %s finish - colour verified.", j.name, FINISH_NAMES[j.idx]), 4)
+                notice(string.format("The %s already wears %s finish - colour verified.", j.name, FINISH_NAMES[j.idx]), 4)
             end
             return
         end
@@ -775,11 +811,11 @@ local function tickFinishJob(_dt: number)
     if finishOk and colorTargetMatch(j.veh, j.target) then
         finishJob = nil
         say(string.format("finish: the %s is back to her original finish and colour", j.name))
-        hint(string.format("The %s kept her original finish - the new one did not take cleanly.", j.name), 6)
+        notice(string.format("The %s kept her original finish - the new one did not take cleanly.", j.name), 6)
     elseif j.wait > 8.0 then
         finishJob = nil
         say(string.format("finish: the %s could not be stabilised after the finish change", j.name))
-        hint(string.format("Something went wrong with the %s's finish - Brian is sorry.", j.name), 6)
+        notice(string.format("Something went wrong with the %s's finish - Brian is sorry.", j.name), 6)
     end
 end
 
@@ -974,24 +1010,24 @@ local spawning = nil -- { idx, model, name, phase, wait }
 local function failRecall(why)
     if spawning then
         say("recall failed: " .. why)
-        hint("Brian couldn't bring the " .. spawning.name .. " out: " .. why .. ".", 6)
+        notice("Brian couldn't bring the " .. spawning.name .. " out: " .. why .. ".", 6)
         spawning = nil
     end
 end
 
 local function startRecall(index)
     if spawning then
-        hint("Brian is still bringing out your last boat - one at a time.", 4)
+        notice("Brian is still bringing out your last boat - one at a time.", 4)
         return
     end
     local b = fleet[index]
     if not b then return end
     if deleteJob and deleteJob.rec == b then
-        hint("Brian is still putting her away - one at a time.", 4)
+        notice("Brian is still putting her away - one at a time.", 4)
         return
     end
     if b.state == "a" and entityExists(b.veh) then
-        hint("That boat is already out on the water.", 4)
+        notice("That boat is already out on the water.", 4)
         return
     end
     local c = catalogFor(b.model)
@@ -1012,7 +1048,7 @@ local function startRecall(index)
             -- An old hull of ours still out there: bring it to the player. (2026-12-22: a
             -- re-link reported the recall done while the boat was still in the water elsewhere.)
             local moved = moveHullTo(existing, sx, sy, sz)
-            hint(string.format("The %s was already out - I've tied her up again.", name), 4)
+            notice(string.format("The %s was already out - I've tied her up again.", name), 4)
             say(string.format("recall: re-linked the %s (hull %s), %s",
                 name, hullTag(existing), moved and "now next to you" or "left where she was"))
             if b.finish then
@@ -1042,7 +1078,7 @@ local function startRecall(index)
     end
     spawning = { idx = index, model = b.model, name = name, sx = sx, sy = sy, sz = sz,
         phase = "load", wait = 0.0, known = known }
-    hint(string.format("Brian is bringing out the %s...", name), 4)
+    notice(string.format("Brian is bringing out the %s...", name), 4)
     say(string.format("recall: %s (model %s) -> %s (%.1f, %.1f, %.1f) hdg %.2f",
         name, b.model, spotName, sx, sy, sz, RECALL_HEADING))
 end
@@ -1117,7 +1153,7 @@ local function tickSpawning(dt)
             if okc and hx then posStr = string.format("%.1f, %.1f, %.1f", hx, hy, hz) end
             say(string.format("recall: the %s is out (hull %s) at (%s) inWater=%s",
                 s.name, hullTag(hull), posStr, tostring(inWater(hull))))
-            hint(string.format("The %s is right next to you.", s.name), 5)
+            notice(string.format("The %s is right next to you.", s.name), 5)
             spawning = nil
         elseif s.wait > 1.0 then
             -- Not afloat: try the next spot around the player.
@@ -1135,7 +1171,7 @@ local function storeBoat(index)
     local b = fleet[index]
     if not b then return end
     if deleteJob and deleteJob.rec == b then
-        hint("Brian is still putting her away - one at a time.", 4)
+        notice("Brian is still putting her away - one at a time.", 4)
         return
     end
     local c = catalogFor(b.model)
@@ -1144,14 +1180,14 @@ local function storeBoat(index)
         b.state = "s"
         b.veh = nil
         saveFleet()
-        hint(string.format("The %s is already at the marina.", name), 4)
+        notice(string.format("The %s is already at the marina.", name), 4)
         return
     end
     -- Don't yank a boat out from under the player.
     local drv, derr = call("VEHICLE::GET_DRIVER_OF_VEHICLE", "h->h", b.veh)
     local ped = me()
     if derr == nil and drv ~= nil and ped ~= nil and drv == ped then
-        hint("Step out of the boat first, then Brian will store it.", 4)
+        notice("Step out of the boat first, then Brian will store it.", 4)
         return
     end
     -- Fire the delete, but keep the record tied to the hull until the job proves she is gone:
@@ -1159,7 +1195,7 @@ local function storeBoat(index)
     b.state = "s"
     saveFleet()
     startDelete(b.veh, name, b)
-    hint(string.format("Brian is storing the %s...", name), 3)
+    notice(string.format("Brian is storing the %s...", name), 3)
 end
 
 -- ---------- appearance scan (research for the respray/paint shop) ----------
@@ -1294,12 +1330,12 @@ end
 
 local function startScan()
     if scan then
-        hint("A scan is already running.", 3)
+        notice("A scan is already running.", 3)
         return
     end
     local veh, name = pickScanTarget()
     if not veh then
-        hint("Recall a boat from My fleet, stand near her, then run the scan.", 6)
+        notice("Recall a boat from My fleet, stand near her, then run the scan.", 6)
         say("scan: no active boat nearby to scan")
         return
     end
@@ -1343,13 +1379,13 @@ local function startScan()
     if presets then scanLogList("presets", presets) end
     local items = readArray("fitted items", "VEHICLE::_GET_MOD_ITEMS_ON_VEHICLE", "h,buf->", veh)
     if items == nil then
-        hint("Brian could not read that boat's items.", 5)
+        notice("Brian could not read that boat's items.", 5)
         say("scan: fitted items unreadable - aborting")
         return
     end
     scan = { veh = veh, name = name, label = "fitted items", items = items, at = 1,
         by_slot = {}, order = {}, pass = 1 }
-    hint(string.format("Scanning the %s - the results go to vise.log.", name), 4)
+    notice(string.format("Scanning the %s - the results go to vise.log.", name), 4)
 end
 
 local function tickScan()
@@ -1378,7 +1414,7 @@ local function tickScan()
         local kit = readArray("kit items", "VEHICLE::_GET_MOD_KIT_ITEMS", "h,buf->b", j.veh)
         if kit == nil then
             scan = nil
-            hint("Scan done (kit list unreadable - see vise.log).", 6)
+            notice("Scan done (kit list unreadable - see vise.log).", 6)
             say("scan: kit items unreadable - done")
             return
         end
@@ -1388,7 +1424,7 @@ local function tickScan()
     else
         scan = nil
         say("scan: done")
-        hint("Appearance scan done - everything is in vise.log.", 6)
+        notice("Appearance scan done - everything is in vise.log.", 6)
     end
 end
 
@@ -1453,32 +1489,32 @@ end
 -- ---------- menus ----------
 local function tryBuy(boat)
     if #fleet >= MAX_FLEET then
-        hint("Your fleet is full (" .. MAX_FLEET .. "/" .. MAX_FLEET .. ").", 4)
+        notice("Your fleet is full (" .. MAX_FLEET .. "/" .. MAX_FLEET .. ").", 4)
         return
     end
     local cash = getMoney()
     if not cash then
-        hint("Brian could not check your account.", 4)
+        notice("Brian could not check your account.", 4)
         return
     end
     if cash < boat.price then
-        hint(string.format("The %s costs %s. You have %s.", boat.name,
+        notice(string.format("The %s costs %s. You have %s.", boat.name,
             moneyText(boat.price), moneyText(cash)), 5)
         return
     end
     if not spend(boat.price) then
-        hint("Brian could not charge your account.", 4)
+        notice("Brian could not charge your account.", 4)
         return
     end
     table.insert(fleet, { model = boat.model, price = boat.price, state = "s" })
     if not saveFleet() then
         table.remove(fleet)  -- undo the record...
         credit(boat.price)   -- ...and refund what Brian charged
-        hint("Brian charged you but could not keep the record - refunded.", 6)
+        notice("Brian charged you but could not keep the record - refunded.", 6)
         return
     end
     say(string.format("bought the %s for %d", boat.name, boat.price))
-    hint(string.format("Bought the %s for %s. It is stored at the marina - recall it from My fleet to bring her out.",
+    notice(string.format("Bought the %s for %s. It is stored at the marina - recall it from My fleet to bring her out.",
         boat.name, moneyText(boat.price)), 6)
 end
 
@@ -1527,7 +1563,7 @@ local function openFleetMenu()
     openList(descs, function(index: number)
         local b = fleet[index]
         if not b then
-            hint("Brian takes good care of empty docks. See you at the buy menu!", 4)
+            notice("Brian takes good care of empty docks. See you at the buy menu!", 4)
             return
         end
         local c = catalogFor(b.model)
@@ -1557,11 +1593,11 @@ local function trySell(index)
     local b = fleet[index]
     if not b then return end
     if deleteJob and deleteJob.rec == b then
-        hint("Brian is still putting her away - give her a moment.", 4)
+        notice("Brian is still putting her away - give her a moment.", 4)
         return
     end
     if b.state == "a" then
-        hint("That boat is out on the water - store it first and Brian will buy her back.", 5)
+        notice("That boat is out on the water - store it first and Brian will buy her back.", 5)
         return
     end
     local c = catalogFor(b.model)
@@ -1572,13 +1608,13 @@ local function trySell(index)
     local removed = table.remove(fleet, index)
     if not saveFleet() then
         table.insert(fleet, index, removed)
-        hint("Brian could not keep the record - the sale did not go through.", 5)
+        notice("Brian could not keep the record - the sale did not go through.", 5)
         say(string.format("sell: storage failed for the %s - sale aborted", name))
         return
     end
     credit(cash)
     say(string.format("sold the %s for %d (paid %d)", name, cash, b.price))
-    hint(string.format("Sold the %s for %s. Thanks for the business!", name, moneyText(cash)), 6)
+    notice(string.format("Sold the %s for %s. Thanks for the business!", name, moneyText(cash)), 6)
 end
 
 local function openSellMenu()
@@ -1625,7 +1661,7 @@ local function tryPaint(index, swatch)
     local b = fleet[index]
     if not b then return end
     if finishJob then
-        hint("Brian is still verifying a finish job - one paint job at a time.", 4)
+        notice("Brian is still verifying a finish job - one paint job at a time.", 4)
         return
     end
     local c = catalogFor(b.model)
@@ -1633,16 +1669,16 @@ local function tryPaint(index, swatch)
     b.paint = swatch
     if not saveFleet() then
         b.paint = nil
-        hint("Brian could not keep the record - the respray was not saved.", 5)
+        notice("Brian could not keep the record - the respray was not saved.", 5)
         return
     end
     if b.state == "a" and b.veh and entityExists(b.veh) then
         -- live: fit now, the tick verifies over the next seconds and tells us how it went
         startPaint(b.veh, swatch, name, true)
-        hint(string.format("Brian is laying the %s on her...", PAINT_NAMES[swatch]), 3)
+        notice(string.format("Brian is laying the %s on her...", PAINT_NAMES[swatch]), 3)
     else
         say(string.format("respray: the %s will wear %s (swatch %d) when recalled", name, PAINT_NAMES[swatch], swatch))
-        hint(string.format("Saved - the %s will wear %s the next time she is recalled.", name, PAINT_NAMES[swatch]), 5)
+        notice(string.format("Saved - the %s will wear %s the next time she is recalled.", name, PAINT_NAMES[swatch]), 5)
     end
 end
 
@@ -1653,7 +1689,7 @@ local function tryFinish(index, finishIdx)
     local b = fleet[index]
     if not b then return end
     if paintJob or finishJob then
-        hint("Brian is still verifying a paint job - one at a time.", 4)
+        notice("Brian is still verifying a paint job - one at a time.", 4)
         return
     end
     local c = catalogFor(b.model)
@@ -1661,7 +1697,7 @@ local function tryFinish(index, finishIdx)
     if b.state == "a" and b.veh and entityExists(b.veh) then
         local _, layers = finishWorn(b.veh)
         if layers == 0 then
-            hint("That hull has no finish layer fitted - nothing to change on her.", 5)
+            notice("That hull has no finish layer fitted - nothing to change on her.", 5)
             say(string.format("finish: the %s has no type items fitted - record left alone", name))
             return
         end
@@ -1669,23 +1705,23 @@ local function tryFinish(index, finishIdx)
         b.finish = finishIdx
         if not saveFleet() then
             b.finish = prev
-            hint("Brian could not keep the record - the finish was not saved.", 5)
+            notice("Brian could not keep the record - the finish was not saved.", 5)
             return
         end
         local target = captureColorTarget(b.veh)
         if startFinish(b.veh, name, finishIdx, target, b, prev) then
-            hint(string.format("Brian is laying the %s finish on her...", FINISH_NAMES[finishIdx]), 3)
+            notice(string.format("Brian is laying the %s finish on her...", FINISH_NAMES[finishIdx]), 3)
         end
     else
         local prev = b.finish
         b.finish = finishIdx
         if not saveFleet() then
             b.finish = prev
-            hint("Brian could not keep the record - the finish was not saved.", 5)
+            notice("Brian could not keep the record - the finish was not saved.", 5)
             return
         end
         say(string.format("finish: the %s will wear %s finish when recalled", name, FINISH_NAMES[finishIdx]))
-        hint(string.format("Saved - the %s will wear %s finish the next time she is recalled.", name, FINISH_NAMES[finishIdx]), 5)
+        notice(string.format("Saved - the %s will wear %s finish the next time she is recalled.", name, FINISH_NAMES[finishIdx]), 5)
     end
 end
 
@@ -1802,7 +1838,7 @@ openPaintShop = function()
     end
     openList(descs, function(index: number)
         if index > #fleet then
-            hint("Buy a boat first, then Brian will paint her.", 4)
+            notice("Buy a boat first, then Brian will paint her.", 4)
             return
         end
         openPaintKindMenu(index)
@@ -1841,10 +1877,10 @@ local function openRoot()
         elseif index == 4 then
             openResprayMenu()
         elseif index == 5 then
-            hint("Linux remake v" .. VERSION .. ". Buy, recall, store, sell and respray are all in. " ..
+            notice("Linux remake v" .. VERSION .. ". Buy, recall, store, sell and respray are all in. " ..
                 "Recall a boat from My fleet and she appears right next to you. Original mod (c) sjackp.", 9)
         else
-            hint(descs[index].text .. " is not in this milestone yet.", 4)
+            notice(descs[index].text .. " is not in this milestone yet.", 4)
         end
     end)
 end
@@ -1863,7 +1899,7 @@ end
 
 local toldCash = false
 loadFleet()
-say("v" .. VERSION .. " loaded (store that actually stores + water-aware recall + async respray). GameUI " ..
+say("v" .. VERSION .. " loaded (store that actually stores + water-aware recall + respray + finishes). GameUI " ..
     (okUI and "found" or "NOT found (blip/menu need scripts/lib/game_ui.luau)"))
 
 vise.on_tick(function(_dt: number)
