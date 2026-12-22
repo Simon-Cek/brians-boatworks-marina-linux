@@ -8,7 +8,7 @@
 | Original | https://github.com/sjackp/brians-boatworks-marina (Windows-only DLL + ViceHook plugin + NMVI UI) |
 | Target | PengVIn on Ubuntu, GTA VI Xbox 1.0.2.1 (`gameBuild 1794606036`) |
 | Approach | **New Linux-native mod** (VISE Luau script + PengVIn package), not a port |
-| Status | M1–M3 built & verified in game (skeleton, buy, recall/store). Next: M4 (sell at 45% + polish), then M5 (docs). |
+| Status | M1–M3 built & verified in game. M4 (sell at 45% + polish) built, awaiting in-game test. Then M5 (docs). |
 
 ---
 
