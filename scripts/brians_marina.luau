@@ -104,6 +104,11 @@
 --   numbers plus the engine-running state; Refuel fills her petrol tank the same way. Each
 --   service is its own menu + function on purpose, so either can grow a price later (tryBuy's
 --   spend/rollback pattern) without touching the other. Free for now, like the shop.
+-- 0.3.5: the services move under one Active boat section (2026-12-22, at the player's request):
+--   the root menu's separate Repair/Refuel items become a single "Active boat" item. Clicking
+--   it shows the out hull's live hull/engine/tank numbers, then Repair and Refuel as clean
+--   options - the boat name and the "free" suffix stay out of the option labels. The two
+--   actions remain separate functions, so either can still grow a price later on its own.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -114,7 +119,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.4"
+local VERSION = "0.3.5"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2037,9 +2042,8 @@ local function openResprayMenu()
     end)
 end
 
--- The two service menus live below openRoot; forward-declared so the root menu can open them.
-local openRepairMenu
-local openRefuelMenu
+-- The Active boat services menu lives below openRoot; forward-declared so the root menu can open it.
+local openActiveBoatMenu
 
 local function openRoot()
     say("menu: opened at the hoist")
@@ -2048,8 +2052,7 @@ local function openRoot()
         { text = string.format("My fleet (%d/%d)", #fleet, MAX_FLEET) },
         { text = "Sell a boat" },
         { text = "Respray" },
-        { text = "Repair" },
-        { text = "Refuel" },
+        { text = "Active boat" },
         { text = "About" },
     }
     openList(descs, function(index: number)
@@ -2062,10 +2065,8 @@ local function openRoot()
         elseif index == 4 then
             openResprayMenu()
         elseif index == 5 then
-            openRepairMenu()
+            openActiveBoatMenu()
         elseif index == 6 then
-            openRefuelMenu()
-        elseif index == 7 then
             notice("Linux remake v" .. VERSION .. ". Buy, recall, store, sell, respray, repair and refuel are all in. " ..
                 "Recall a boat from My fleet and she lands at your saved water spot. Original mod (c) sjackp.", 9)
         else
@@ -2074,11 +2075,11 @@ local function openRoot()
     end)
 end
 
--- ---------- services: repair & refuel (two separate shops, free for now) ----------
+-- ---------- services: repair & refuel (under one Active boat section, free for now) ----------
 -- Both aim at the one hull that is out on the water. This build reports vehicle health as
 -- normalized [0.0..1.0] floats (VISE's own vehicle_helpers.luau reads them this way). Each
--- service keeps its own menu + function on purpose: a price can go on either one later (the
--- tryBuy spend/rollback pattern) without touching the other.
+-- action keeps its own function on purpose: a price can go on either one later (the tryBuy
+-- spend/rollback pattern) without touching the other.
 local function readHullHealth(veh)
     local body = call("VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
     local engine = call("VEHICLE::GET_VEHICLE_ENGINE_HEALTH", "h->f32", veh)
@@ -2123,34 +2124,7 @@ local function tryRepair(index)
         tostring(running)))
     notice(string.format("Brian has the %s shipshape - hull %s, engine %s.", name,
         hullPct(body1), hullPct(engine1)), 5)
-    openRepairMenu() -- show her fresh numbers
-end
-
-openRepairMenu = function()
-    reconcileFleet() -- truthful states first
-    local index = outBoatIndex()
-    if not index then
-        openList({ { text = "No boat is out on the water - recall one from My fleet first." } },
-            function() end)
-        return
-    end
-    local b = fleet[index]
-    local c = catalogFor(b.model)
-    local name = c and c.name or ("Boat " .. index)
-    local body, engine = readHullHealth(b.veh)
-    openList({
-        { text = string.format("The %s - hull %s - engine %s", name, hullPct(body), hullPct(engine)) },
-        { text = "Repair her - free" },
-        { text = "Back" },
-    }, function(sel: number)
-        if sel == 1 then
-            openRepairMenu() -- re-read the live numbers
-        elseif sel == 2 then
-            tryRepair(index)
-        else
-            openRoot()
-        end
-    end)
+    openActiveBoatMenu() -- show her fresh numbers
 end
 
 local function tryRefuel(index)
@@ -2170,10 +2144,12 @@ local function tryRefuel(index)
     say(string.format("refuel: the %s (hull %s) tank %s -> %s",
         name, hullTag(veh), hullPct(petrol0), hullPct(petrol1)))
     notice(string.format("The %s is filled up - tank at %s.", name, hullPct(petrol1)), 5)
-    openRefuelMenu() -- show her fresh numbers
+    openActiveBoatMenu() -- show her fresh numbers
 end
 
-openRefuelMenu = function()
+-- One section for the hull that is out: her live numbers, then the two services as clean
+-- options (the boat name and the price stay out of the option labels).
+openActiveBoatMenu = function()
     reconcileFleet() -- truthful states first
     local index = outBoatIndex()
     if not index then
@@ -2184,15 +2160,19 @@ openRefuelMenu = function()
     local b = fleet[index]
     local c = catalogFor(b.model)
     local name = c and c.name or ("Boat " .. index)
-    local _, _, petrol = readHullHealth(b.veh)
+    local body, engine, petrol = readHullHealth(b.veh)
     openList({
-        { text = string.format("The %s - tank %s", name, hullPct(petrol)) },
-        { text = "Fill her tank - free" },
+        { text = string.format("The %s - hull %s - engine %s - tank %s",
+            name, hullPct(body), hullPct(engine), hullPct(petrol)) },
+        { text = "Repair" },
+        { text = "Refuel" },
         { text = "Back" },
     }, function(sel: number)
         if sel == 1 then
-            openRefuelMenu() -- re-read the live number
+            openActiveBoatMenu() -- re-read the live numbers
         elseif sel == 2 then
+            tryRepair(index)
+        elseif sel == 3 then
             tryRefuel(index)
         else
             openRoot()

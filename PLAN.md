@@ -215,6 +215,12 @@ the hull's live numbers before the work and logs before → after (plus the engi
 state). Deliberately two menus + two functions: a price can go on either later (tryBuy's
 spend/rollback pattern) without touching the other — free for now, like the shop.
 
+**v0.3.5 — services under one Active boat section (2026-12-22, at the player's request):** the
+root menu's separate Repair/Refuel items become a single **Active boat** item. Clicking it shows
+the out hull's live hull/engine/tank numbers, then **Repair** and **Refuel** as clean options —
+the boat name and the "free" suffix stay out of the option labels. The two actions remain
+separate functions, so a price can still go on either later on its own.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -262,9 +268,10 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4 (built 2026-12-22, pending field test):** two separate free services — **Repair**
-(hull + engine back to 100%) and **Refuel** (tank filled) — aimed at the one boat out;
-each is its own menu, so a price can go on either later.
+**v0.3.4/v0.3.5 (built 2026-12-22, pending field test):** repair & refuel services under one
+**Active boat** root item (v0.3.5 moved them there at the player's request): the section shows
+the out hull's live numbers, then clean **Repair** / **Refuel** options — free for now, and the
+two actions stay separate functions so a price can go on either later.
 
 Next candidates (the user's
 call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops,

@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.3.4 loaded ...`.
+`brians-marina: v0.3.5 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -67,9 +67,8 @@ See `pengvin/brians-marina/README.md` for the details.
    - **Respray** — **Paint a boat** in one of 61 colours or change its **finish** (gloss,
      metallic, matte metallic — free, like the original's shop), or **Scan appearance** to
      log what a hull is currently wearing.
-   - **Repair** — mend the boat you have **out**: her body and engine health go back to 100%.
-     The menu shows her live numbers first. Free for now.
-   - **Refuel** — fill the out boat's tank to the brim. Free for now.
+   - **Active boat** — the hull you have **out**: her live hull / engine / tank numbers, then
+     **Repair** (body + engine back to 100%) or **Refuel** (tank filled). Free for now.
    - **About** — version and credits.
 3. A recalled hull lands afloat at your saved water spot; board it and drive/sail off.
 
@@ -104,11 +103,11 @@ can be recalled again.
   re-fit the colour the boat was wearing, verify both, and if the colour does not come back
   the original type items go back on and the record rolls back. Finishes are stored per boat
   and re-applied on recall.
-- **Repair & refuel** aim at the one boat out on the water: repair restores body + engine
-  health (`SET_VEHICLE_FIXED` + the two health setters — this build reports vehicle health as
-  normalized 0.0–1.0 floats), refuel fills the petrol tank. Both show the hull's live numbers
-  in the menu and log before → after to `vise.log`. Each service is a separate menu, so either
-  can grow a price later without touching the other.
+- **Repair & refuel** live under one **Active boat** menu item: the section shows the out hull's
+  live numbers, then **Repair** (body + engine health back to 100% via `SET_VEHICLE_FIXED` +
+  the two health setters — this build reports vehicle health as normalized 0.0–1.0 floats) and
+  **Refuel** (petrol tank filled). Both log before → after to `vise.log`. The two actions stay
+  separate functions, so either can grow a price later without touching the other.
 - **Store** verifies the hull is really gone: the game never deletes a *mission entity*
   (the same marking that keeps your boat from despawning), so a hull that survives the
   delete chain is hidden under the map — out of sight and collision — rather than left
