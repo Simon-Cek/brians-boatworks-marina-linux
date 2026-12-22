@@ -1,0 +1,195 @@
+# Brian's Boatworks & Marina — Linux Remake
+
+**Plan / scope document** — review before any code is written.
+
+| | |
+|---|---|
+| Repo | https://github.com/Simon-Cek/brians-boatworks-marina-linux |
+| Original | https://github.com/sjackp/brians-boatworks-marina (Windows-only DLL + ViceHook plugin + NMVI UI) |
+| Target | PengVIn on Ubuntu, GTA VI Xbox 1.0.2.1 (`gameBuild 1794606036`) |
+| Approach | **New Linux-native mod** (VISE Luau script + PengVIn package), not a port |
+| Status | Plan — awaiting approval |
+
+---
+
+## 1. Why a remake, not a port
+
+The original is a Windows DLL whose shop **and** phone UI are built on **NMVI**
+(NativeUI VI), a UI framework that:
+
+- has **no Linux version** anywhere in the PengVIn ecosystem (verified: no NMVI
+  source, binary, or port in the mod tree or on the system), and
+- is **not included in the original repo** (only its `nmvi.h` API surface is
+  consumed by the mod).
+
+There is nothing to build against, so a 1:1 port is impossible. Everything
+*else* the mod does — game natives, boat spawning, money, persistence, map
+icons — is reachable on Linux through VISE, which is the proven mod pattern on
+this setup (Jason's House uses exactly it).
+
+**Decision (agreed 2026-12-22):** build a new mod that reproduces the *core
+marina experience* the way Linux mods here actually work.
+
+## 2. What the original does (mechanics to reproduce)
+
+- A shop at **Brian's Boat Works and Marina, KY_41** — hoist at
+  `{-2545.92, -5793.084, 2.2545}` (from `src/PersonalVessel.cpp`).
+- Buy boats from a catalog of real boat models at set prices
+  (`src/BoatCatalog.inc`: 28 standard boats + 18 unique-preset variants).
+- Own a **fleet of up to 5 boats** (`maxVessels = 5`, `src/FleetRecord.h`),
+  each either *active* (in the world) or *stored*.
+- **Recall** a stored boat (spawns it for use) and **store** an active one
+  again.
+- **Sell** boats back for **45% of purchase price** (`src/Resale.h`:
+  `price*45/100`).
+- Map blip at the marina (dock sprite `0x7d52716d`), context prompts,
+  phone app, customization shops (paint/livery/gear/interior), dockmaster NPC,
+  ViceHook integration.
+
+## 3. Scope
+
+### In scope — "Core marina" (approved 2026-12-22)
+
+1. **Map blip** at the marina (dock-style icon, text "Brian's Boatworks").
+2. **Interaction prompt** near the hoist/dock → opens the marina menu
+   (VISE `GameUI.prompt_at` + `GameUI.menu`, the game's own list-menu native —
+   no extra UI dependency).
+3. **Boat catalog** — the 28 standard boats from the original catalog: real
+   model hashes, real display names, real prices. Menu paginates (the game
+   list menu holds 12 rows), with a "next page" flow.
+4. **Buy / register** — deducts cash (`PED::SET_PED_MONEY`), refuses when
+   funds are short, adds to fleet, confirms via hint.
+5. **Fleet management** — list owned boats with state (active/stored), max 5.
+6. **Recall** — spawn the chosen boat in the water near the marina using
+   `VISE::_CREATE_VEHICLE` (VISE's synchronous spawn hook; proven by the
+   leonida-patrol mod), mark it a mission entity so the game keeps it, retry
+   while the spawn queue is busy, settle it, player boards it.
+7. **Store** — near the marina with one of your boats nearby (or in it):
+   delete the entity, keep the record as *stored*.
+8. **Sell** — sell a stored boat for 45% of what it cost; confirmation flow.
+9. **Persistence** — fleet stored **in the player's save** via
+   `vise.gameui.save_get/save_set` (the same per-save mechanism Jason's House
+   uses; never touches save files directly).
+10. **Safety** — only acts in free roam near the marina; cleans up its own
+    entities on mod unload; idempotent reloads.
+
+### Out of scope (documented, possible later rounds)
+
+- NMVI shop/phone UI (impossible on Linux), paint/livery/gear/interior
+  customization shops.
+- The 18 unique-preset variants (would need `_APPLY_VEHICLE_PRESET_BY_HASH`
+  per variant — feasible later as a stretch).
+- Dockmaster NPC + schedules, phone app icon, VISE pause-menu entry.
+- The original's stock/bank sale databinding (`SaleBank.h` routes sale income
+  through the game's checking/stash system) — we use direct cash instead.
+- ViceHook plugin integration, DualSense/haptics.
+
+## 4. Verified foundations (why this is feasible)
+
+Everything below was verified on this machine against the installed VISE and
+the original source:
+
+| Fact | Evidence |
+|---|---|
+| All 20 natives the original requires exist in VISE's 1.0.2.1 profile | hash-vs-`natives.1.0.2.1.json` match: 20/20 |
+| Boat/vehicle native coverage is deep | 699 `VEHICLE::`, 878 `PED::`, 382 `ENTITY::`, 120 `STREAMING::` natives |
+| Synchronous vehicle spawn exists | `VISE::_CREATE_VEHICLE` `"u64,v3,f32->i32"` (model, coords, heading **radians**; returns 0 = queue busy → retry, 1 = spawned) — used by leonida-patrol showroom |
+| Named natives present | `IS_THIS_MODEL_A_BOAT`, `REQUEST_MODEL`, `HAS_MODEL_LOADED`, `GET_MODEL_DIMENSIONS`, `SET_ENTITY_AS_MISSION_ENTITY`, `DELETE_ENTITY`, `SET_VEHICLE_DOORS_LOCKED`, … |
+| Menu / prompt / blip APIs | `GameUI.menu` (≤12 rows, `on_select`), `GameUI.prompt_at`, `GameUI.map.blip/style` — all in installed `game_ui.luau`; blips proven by Jason's House |
+| Per-save persistence | `vise.gameui.save_get/save_set` with generation counter — proven by Jason's House wardrobe (save v302→v303) |
+| Money | `PED::GET_PED_MONEY` / `PED::SET_PED_MONEY` in profile |
+| Entity delete chain | leonida `V.delete_entity`: `DELETE_VEHICLE` → `DELETE_ENTITY` → `_DELETE_ENTITY_DEFERRED` |
+| Marina location + economy numbers | original source: hoist coords, 45% resale, fleet cap 5, full price catalog |
+| Mod packaging | `GenericViseMod` bridge pattern (mod.toml + tiny `.so` that only registers `scripts/` with VISE) — exactly how Jason's House is installed and enabled |
+
+## 5. Architecture
+
+```
+brians_marina.luau  (single script, ~500-700 lines)
+├── catalog         -- 28 boats: { model hash, name, price } (converted from BoatCatalog.inc)
+├── state machine   -- menu: root → buy(page) → fleet → recall/store/sell
+├── tick loop       -- distance-to-marina → prompt on/off; spawn-queue phases
+│                      (request → find → settle → ready, leonida pattern)
+├── fleet store     -- encode/decode with generation counter (Jason's House pattern)
+└── money helpers   -- get/deduct/credit + insufficient-funds guard
+```
+
+- **No native code of its own**: the PengVIn package is the same
+  bridge-only pattern as `jasons-house` (`mod.toml` + `lib<id>.so` whose only
+  job is registering `scripts/` with VISE).
+- **No save-file surgery**: everything goes through `vise.gameui.save_get/set`.
+- Live-reloadable: VISE reloads scripts on change; `vise.log` for diagnostics.
+
+### Save data format (per-save, one record)
+
+```
+key:   "Brian's Marina Fleet"
+value: "v<gen>|<n>|<model16>|<price>,<state>|<model16>|<price>,<state>|..."
+       state ∈ {stored}   (active boats are reconstructed by matching
+       world entities by model on load; simplest: everything stored,
+       recall re-spawns — decided in M3)
+```
+
+Generation counter + version prefix, same robustness rules as Jason's House
+(unknown versions ignored, never overwrite foreign data).
+
+## 6. Repository layout
+
+```
+brians-boatworks-marina-linux/
+├── PLAN.md                  ← this file
+├── README.md                ← install, controls, credits (written in M5)
+├── LICENSE                  ← MIT (our code); see §9 credits note
+├── scripts/
+│   └── brians_marina.luau   ← the mod
+├── pengvin/
+│   ├── Cargo.toml           ← path deps ../sdk/pengvin-mod + ../vise-bridge, toolchain 1.100.1
+│   └── src/lib.rs           ← GenericViseMod bridge (copied pattern from jasons-house)
+└── data/
+    └── boat_catalog.txt     ← converted source data + provenance note
+```
+
+Mod id: `brians-marina` (package dir name rules: no dots/slashes).
+
+## 7. Milestones
+
+Each milestone ends with **you testing in game** — I can't run the game, and
+VISE's live reload + `vise.log` make the fix loop fast.
+
+| # | Milestone | You verify in game |
+|---|---|---|
+| M0 | Plan approved; repo created | — |
+| M1 | **Skeleton**: package builds, installs, enables; blip at marina; prompt near hoist; menu opens with placeholder | blip visible on map; prompt appears at the marina; menu opens |
+| M2 | **Catalog + buy**: paginated catalog, purchase flow, cash deduction, fleet persisted in save | buy a kayak ($750) and a Squalo; money decreases; quit + reload save → fleet still owned |
+| M3 | **Recall + store**: water-spawn state machine, settle, mission-entity, store flow, cap 5 | recall a boat → it appears in the water near the dock; board it; drive; come back; store it; recall again |
+| M4 | **Sell + polish**: sell at 45%, hints everywhere, edge cases (boat destroyed while active, mod unload cleanup) | sell a boat → +45% refund; destroy your active boat → record handled sanely |
+| M5 | **Docs**: README (install/controls/credits), commit, tag v0.1.0 | — |
+
+Later (your call): respray, unique-preset variants, dockmaster NPC, phone icon.
+
+## 8. Risks & open questions
+
+| Risk | Mitigation |
+|---|---|
+| **Water spawn point unknown** — recall must spawn boats in water near the dock; exact coords need in-game testing | First candidate: just off the hoist (`-2545.92, -5793.08`); spawn-retry + "move it into the water" hint; iterate with you in M3 |
+| `PED::SET_PED_MONEY` may be gated in this build | Verify in M2 first thing; fallback: game databinding money natives (more complex, still in profile) |
+| Game list menu limited to 12 rows | Pagination (catalog page size 11 + "Next page") |
+| Boat spawns tilted/sinking | leonida settle pattern: wait ~0.7 s, `SET_VEHICLE_ON_GROUND_PROPERLY`, re-check |
+| Save-edit conflicts | Generation counter + version prefix (Jason's House pattern); we never write save files directly |
+| Original is all-rights-reserved | We write 100% original Luau code; only *facts* (model hashes, names, prices, coords) are carried over, with credit in README (§9) |
+
+## 9. Credits & licensing
+
+- Original mod © 2026 sjackp, all rights reserved — **no code copied**. The
+  boat catalog (model hashes, display names, prices), marina coordinates,
+  45% resale rate and fleet cap are carried over as game/economy facts with
+  credit: *"Boat catalog and economy inspired by Brian's Boatworks & Marina
+  by sjackp."*
+- Our code: MIT.
+- Game natives/hashes: from the game itself / VISE profile (source noted in
+  the profile file).
+
+## 10. Next step
+
+**Your approval of this plan** → M1 skeleton (package + blip + prompt +
+placeholder menu), installed and enabled, then you test.
