@@ -942,6 +942,18 @@ local SCAN_PAINT_SLOTS = {
 }
 local SCAN_RADIUS = 80.0 -- metres: how far an active boat may be and still be scanned
 
+-- The original's 5 paint "type" channels (gloss / metallic / matte_metallic), from src/Paint.h.
+-- A separate finish layer from the 61 colour swatches; the original kept these read-only because
+-- changing a type can strip the paired colour. Used by the finish diagnostic in startScan below.
+local FINISH_TYPES = {
+    { 0xFB76CEB1, 0x11682522, 0x3EC79964 }, -- channel 1: gloss, metallic, matte_metallic
+    { 0x6FDFBF3F, 0x642A68CA, 0x3AFA0810 }, -- channel 2
+    { 0xF33FD98E, 0xDE2F9A81, 0x19A3FA89 }, -- channel 3
+    { 0x94C04466, 0x9438CE08, 0x10C5820E }, -- channel 4
+    { 0x0428811B, 0x2FD9CA46, 0x05AC7C01 }, -- channel 5
+}
+local FINISH_NAMES = { "gloss", "metallic", "matte_metallic" }
+
 -- A u32 hash as 8 hex digits, or "empty" for the 0 / 0xFFFFFFFF sentinels the game uses for
 -- "no item in this slot".
 local function hashOrEmpty(v)
@@ -1069,6 +1081,31 @@ local function startScan()
         else
             say(string.format("scan: slot %s (%08X) read failed: %s", s[1], s[2], tostring(err)))
         end
+    end
+    -- Finish/type diagnostic (read-only): the original's 5 type channels (gloss/metallic/
+    -- matte_metallic) are a separate finish layer from the 61 colour swatches, and the original
+    -- kept them read-only because changing a type can strip the paired colour. Before building
+    -- any "dynamic finish" we need to know whether these slots exist on this build's boats and
+    -- what they wear. For each channel: the slot each type item belongs to, the category the
+    -- item database reports for the gloss item, and which finish (if any) is currently fitted.
+    say("scan: --- finish/type diagnostic ---")
+    for ch = 1, 5 do
+        local row = FINISH_TYPES[ch]
+        local fittedName, fittedSlot = "none", "empty"
+        local slots = {}
+        for t = 1, 3 do
+            local item = row[t]
+            local slot = call("VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT", "u32->u32", item)
+            slots[t] = (type(slot) == "number") and hashOrEmpty(slot) or "?"
+            local inst = call("VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE", "h,u32->b", veh, item)
+            if inst == true then
+                fittedName = FINISH_NAMES[t]
+                fittedSlot = slots[t]
+            end
+        end
+        local cat = call("ITEMDATABASE::_GET_ITEM_CATEGORY", "u32->i32", row[1])
+        say(string.format("scan: finish ch%d: slots gloss=%s metallic=%s matte=%s | category(gloss)=%s | fitted=%s (%s)",
+            ch, slots[1], slots[2], slots[3], type(cat) == "number" and tostring(cat) or "?", fittedName, fittedSlot))
     end
     -- the slots, the presets, then the fitted items (grouped on the following ticks)
     local slots = readArray("mod-slots", "VEHICLE::_GET_MOD_SLOTS_FOR_VEHICLE", "h,buf->", veh)
