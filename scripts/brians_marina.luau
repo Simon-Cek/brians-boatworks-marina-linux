@@ -16,7 +16,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.1-m2"
+local VERSION = "0.2.2-m2"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -24,7 +24,12 @@ local okUI, GameUI = pcall(require, "game_ui")
 -- Brian's Boat Works and Marina, KY_41: the hoist both the lift and the sling placements use
 -- (coordinates from the original mod's source).
 local MARINA_X, MARINA_Y, MARINA_Z = -2545.92, -5793.084, 2.2545
-local PROMPT_RANGE = 35.0      -- meters from the hoist at which the prompt appears
+local PROMPT_RANGE = 40.0      -- meters from the hoist at which the hint appears
+-- The prompt sits on the dock boards beside the hoist, at a spot the player physically
+-- stands on (not over the water slip the hoist lifts boats out of), at dock height.
+-- This VISE build cannot give the prompt words (the profile lacks hooks.interaction_text),
+-- so it shows as a bare button marker; the hint below says what it is.
+local PROMPT_X, PROMPT_Y, PROMPT_Z = -2542.9, -5793.6, 2.6
 local DOCK_SPRITE = 0x7d52716d -- BLIP_LOCATION_DOCK, the original's marina blip sprite
 
 local MAX_FLEET = 5            -- the original's maxVessels
@@ -333,6 +338,7 @@ end
 -- ---------- prompt + tick ----------
 local prompt = nil
 local dbgT = 0.0
+local toldInRange = false
 local function dropPrompt()
     if prompt then
         pcall(function() prompt:remove() end)
@@ -373,17 +379,27 @@ vise.on_tick(function(_dt: number)
             x, y, dist, tostring(prompt ~= nil), tostring(blipDone)))
     end
     if dist <= PROMPT_RANGE then
+        if not toldInRange then
+            toldInRange = true
+            if okUI then
+                local hid, herr = GameUI.hint("BRIAN'S BOATWORKS",
+                    "The green marker is the marina. Press its key to browse boats.", 8)
+                say("hint on entry: " .. tostring(hid) ..
+                    (herr and (" (" .. tostring(herr) .. ")") or ""))
+            end
+        end
         if not prompt and okUI then
-            local h, err = GameUI.prompt_at(MARINA_X, MARINA_Y, MARINA_Z + 1.0,
+            local h, err = GameUI.prompt_at(PROMPT_X, PROMPT_Y, PROMPT_Z,
                 "Brian's Boatworks", openRoot)
             if h then
                 prompt = h
-                say("prompt: shown at the hoist")
+                say("prompt: shown on the dock")
             else
                 say("prompt: " .. tostring(err))
             end
         end
     else
         dropPrompt()
+        toldInRange = false
     end
 end)
