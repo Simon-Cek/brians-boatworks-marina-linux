@@ -20,7 +20,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.0-m3"
+local VERSION = "0.3.1-m3"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -212,6 +212,32 @@ local function catalogFor(model)
     end
 end
 
+-- ---------- M3: where a recalled boat lands ----------
+-- The player's position is snapshotted periodically and again when the game closes, so a
+-- recall can put the hull where they left off instead of at the marina slip (their request).
+local LASTPOS_KEY = "lastpos"
+local function saveLastPos()
+    local x, y, z = myPos()
+    if not x then return false end
+    local ok, a = pcall(vise.storage.set, LASTPOS_KEY, { x = x, y = y, z = z })
+    return ok and a ~= false
+end
+-- The spot a recall uses: the saved last position (a metre up so the hull drops onto solid
+-- ground or water instead of clipping into it). With nothing saved yet, fall back to where the
+-- player stands now (also solid ground), and only then to the marina slip.
+local function getRecallSpot()
+    local ok, saved = pcall(vise.storage.get, LASTPOS_KEY)
+    if ok and type(saved) == "table" and type(saved.x) == "number"
+            and type(saved.y) == "number" and type(saved.z) == "number" then
+        return saved.x, saved.y, saved.z + 1.0, "your last position"
+    end
+    local x, y, z = myPos()
+    if x then
+        return x, y, z + 1.0, "where you stand now"
+    end
+    return RECALL_X, RECALL_Y, RECALL_Z, "the marina slip"
+end
+
 -- ---------- M3: entities, spawning, recall/store ----------
 -- VISE entity handles are 16-char hex strings. Natives taking "h" return/accept them; the
 -- buffer deletes ("buf->") zero the handle buffer when they succeed (leonida-patrol's chain).
@@ -245,8 +271,11 @@ local function normModel(h)
 end
 -- Closest hull of `model` within `radius` of a point. GET_CLOSEST_VEHICLE filters by model on
 -- the engine side; the model is re-checked here (normalised) so a wrong hull is never adopted.
+-- If the filtered query comes up empty, a plain any-model query at the same spot is tried and
+-- the closest hull is adopted only when its model matches (belt and braces for this build).
 local function findBoat(model, x, y, z, radius)
     local want = normModel(model)
+    if want == nil then return nil end
     for _, flags in { 0, 70, 127 } do
         local h, err = call("VEHICLE::GET_CLOSEST_VEHICLE", "v3,f32,u64,i32->h",
             x, y, z, radius, model, flags)
@@ -254,12 +283,25 @@ local function findBoat(model, x, y, z, radius)
             local kind, kerr = call("ENTITY::GET_ENTITY_TYPE", "h->i32", h)
             if kerr == nil and kind == 2 then
                 local m, _ = call("ENTITY::GET_ENTITY_MODEL", "h->u64", h)
-                local got = normModel(m)
-                if want ~= nil and got == want then
+                if normModel(m) == want then
                     return h
                 end
                 say(string.format("find: hull %s reports model %s, wanted %s - skipping",
                     h, tostring(m), model))
+            end
+        end
+    end
+    for _, flags in { 0, 70, 127 } do
+        local h, err = call("VEHICLE::GET_CLOSEST_VEHICLE", "v3,f32,u64,i32->h",
+            x, y, z, radius, "0x0", flags)
+        if err == nil and handleValid(h) then
+            local kind, kerr = call("ENTITY::GET_ENTITY_TYPE", "h->i32", h)
+            if kerr == nil and kind == 2 then
+                local m, _ = call("ENTITY::GET_ENTITY_MODEL", "h->u64", h)
+                if normModel(m) == want then
+                    say("find: adopted hull " .. h .. " via the any-model query")
+                    return h
+                end
             end
         end
     end
@@ -311,8 +353,9 @@ local function startRecall(index)
     end
     local c = catalogFor(b.model)
     local name = c and c.name or "boat"
+    local sx, sy, sz, spotName = getRecallSpot()
     -- Maybe it never went away (e.g. after a restart): re-link it instead of spawning a twin.
-    local existing = findBoat(b.model, RECALL_X, RECALL_Y, RECALL_Z, FIND_RADIUS)
+    local existing = findBoat(b.model, sx, sy, sz, FIND_RADIUS)
     if existing then
         b.state = "a"
         b.veh = existing
@@ -321,10 +364,11 @@ local function startRecall(index)
         say("recall: re-linked the " .. name .. " (hull " .. existing .. ")")
         return
     end
-    spawning = { idx = index, model = b.model, name = name, phase = "load", wait = 0.0 }
+    spawning = { idx = index, model = b.model, name = name, sx = sx, sy = sy, sz = sz,
+        phase = "load", wait = 0.0 }
     hint(string.format("Brian is bringing out the %s...", name), 4)
-    say(string.format("recall: %s (model %s) -> spot (%.1f, %.1f, %.1f) hdg %.2f",
-        name, b.model, RECALL_X, RECALL_Y, RECALL_Z, RECALL_HEADING))
+    say(string.format("recall: %s (model %s) -> %s (%.1f, %.1f, %.1f) hdg %.2f",
+        name, b.model, spotName, sx, sy, sz, RECALL_HEADING))
 end
 
 local function tickSpawning(dt)
@@ -347,7 +391,7 @@ local function tickSpawning(dt)
             return
         end
         local taken, err = call("VISE::_CREATE_VEHICLE", "u64,v3,f32->i32",
-            s.model, RECALL_X, RECALL_Y, RECALL_Z, RECALL_HEADING)
+            s.model, s.sx, s.sy, s.sz, RECALL_HEADING)
         if err == nil and taken == 0 then
             return -- queue busy: try again next tick
         elseif err == nil and taken == 1 then
@@ -362,7 +406,7 @@ local function tickSpawning(dt)
             failRecall("she was created but never surfaced")
             return
         end
-        local hull = findBoat(s.model, RECALL_X, RECALL_Y, RECALL_Z, FIND_RADIUS)
+        local hull = findBoat(s.model, s.sx, s.sy, s.sz, FIND_RADIUS)
         if hull then
             call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", hull, true, true)
             local b = fleet[s.idx]
@@ -596,6 +640,7 @@ end
 -- ---------- prompt + tick ----------
 local prompt = nil
 local dbgT = 0.0
+local lastPosT = 0.0
 local function dropPrompt()
     if prompt then
         pcall(function() prompt:remove() end)
@@ -606,6 +651,9 @@ end
 
 local toldCash = false
 loadFleet()
+-- Remember where the player stood when the game closes, so the next recall can bring the
+-- hull back to them. Best-effort; the periodic snapshot above is the safety net.
+pcall(vise.on_unload, function() saveLastPos() end)
 say("v" .. VERSION .. " loaded (M3: recall/store). GameUI " ..
     (okUI and "found" or "NOT found (blip/menu need scripts/lib/game_ui.luau)"))
 
@@ -625,6 +673,13 @@ vise.on_tick(function(_dt: number)
         say(string.format("cash: wallet=%s bank=%s", tostring(w), tostring(b)))
     end
     tickSpawning(_dt)
+    -- Snapshot the player's position every ~10 s so a recall can return the hull there even
+    -- if the game is closed hard (the on_unload save below is the precise one).
+    lastPosT += _dt
+    if lastPosT >= 10.0 then
+        lastPosT = 0.0
+        saveLastPos()
+    end
 
     local x, y = myPos()
     if not x then return end
