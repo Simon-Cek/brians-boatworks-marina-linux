@@ -16,7 +16,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.3-m2"
+local VERSION = "0.2.4-m2"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -110,24 +110,48 @@ local function makeBlip()
     say("map blip: " .. tostring(id) .. (err and (" (" .. tostring(err) .. ")") or ""))
 end
 
--- ---------- money ----------
-local function getMoney()
-    local ped = me()
-    if not ped then return nil end
-    local m, err = call("PED::GET_PED_MONEY", "h->i64", ped)
-    if err then say("money: read failed: " .. tostring(err)) end
-    return m
+-- ---------- money (VISE::_ADD_CASH, the ecosystem's cash path) ----------
+-- This build's PED::GET_PED_MONEY reads a field that stays 0 while the wallet has money;
+-- VISE::_ADD_CASH(pathset, delta) is what wardrobe_shop and bank-heist use: adding 0 reads
+-- the balance, -price spends. WALLET is pocket cash, BANK the account (the two stacks).
+local WALLET_PATHSET = 0x96F2DE61
+local BANK_PATHSET = 0x545AA73A
+local function readBalance(pathset: number): number?
+    local ok, balance = call("VISE::_ADD_CASH", "u32,i64->i64", pathset, 0)
+    if not ok or type(balance) ~= "number" or balance < 0 then
+        return nil
+    end
+    return balance
 end
-local function setMoney(amount)
-    local ped = me()
-    if not ped then return false end
-    local _, err = call("PED::SET_PED_MONEY", "h,i64->", ped, amount)
-    if err then
-        say("money: set failed: " .. tostring(err))
+local function getMoney()
+    return readBalance(WALLET_PATHSET)
+end
+local function credit(amount)
+    if amount > 0 then
+        call("VISE::_ADD_CASH", "u32,i64->i64", WALLET_PATHSET, amount)
+    end
+end
+-- wardrobe_shop's spend(): refuse when the balance would go down or clamps short, and put
+-- back anything the game took on a short spend.
+local function spend(amount)
+    local before = getMoney()
+    if before == nil then
+        say("money: wallet unavailable")
         return false
     end
-    local after = call("PED::GET_PED_MONEY", "h->i64", ped)
-    say(string.format("money: set to %d, readback %s", amount, tostring(after)))
+    if before < amount then return false end
+    local ok, after = call("VISE::_ADD_CASH", "u32,i64->i64", WALLET_PATHSET, -amount)
+    if not ok or type(after) ~= "number" or after < 0 then
+        say("money: spend went down - refused")
+        return false
+    end
+    local taken = before - after
+    if taken < amount then
+        if taken > 0 then credit(taken) end
+        say("money: wallet clamped short - refunded what it took")
+        return false
+    end
+    say(string.format("money: spent %d, wallet %s -> %s", amount, tostring(before), tostring(after)))
     return true
 end
 
@@ -241,19 +265,18 @@ local function tryBuy(boat)
             moneyText(boat.price), moneyText(cash)), 5)
         return
     end
-    if not setMoney(cash - boat.price) then
+    if not spend(boat.price) then
         hint("Brian could not charge your account.", 4)
         return
     end
     table.insert(fleet, { model = boat.model, price = boat.price, state = "s" })
     if not saveFleet() then
         table.remove(fleet)  -- undo the record...
-        setMoney(cash)       -- ...and refund what Brian charged
+        credit(boat.price)   -- ...and refund what Brian charged
         hint("Brian charged you but could not keep the record - refunded.", 6)
         return
     end
-    say(string.format("bought the %s for %d (cash %s -> %s)",
-        boat.name, boat.price, moneyText(cash), moneyText(cash - boat.price)))
+    say(string.format("bought the %s for %d", boat.name, boat.price))
     hint(string.format("Bought the %s for %s. It is stored at the marina - recalling it arrives in M3.",
         boat.name, moneyText(boat.price)), 6)
 end
@@ -362,8 +385,9 @@ vise.on_tick(function(_dt: number)
     if not blipDone then makeBlip() end
     if not toldCash then
         toldCash = true
-        local cash = getMoney()
-        if cash then say("cash on hand: " .. moneyText(cash)) end
+        local w = readBalance(WALLET_PATHSET)
+        local b = readBalance(BANK_PATHSET)
+        say(string.format("cash: wallet=%s bank=%s", tostring(w), tostring(b)))
     end
 
     local x, y = myPos()
