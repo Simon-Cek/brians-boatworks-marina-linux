@@ -16,7 +16,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.2.2-m2"
+local VERSION = "0.2.3-m2"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -338,7 +338,6 @@ end
 -- ---------- prompt + tick ----------
 local prompt = nil
 local dbgT = 0.0
-local toldInRange = false
 local function dropPrompt()
     if prompt then
         pcall(function() prompt:remove() end)
@@ -379,15 +378,6 @@ vise.on_tick(function(_dt: number)
             x, y, dist, tostring(prompt ~= nil), tostring(blipDone)))
     end
     if dist <= PROMPT_RANGE then
-        if not toldInRange then
-            toldInRange = true
-            if okUI then
-                local hid, herr = GameUI.hint("BRIAN'S BOATWORKS",
-                    "The green marker is the marina. Press its key to browse boats.", 8)
-                say("hint on entry: " .. tostring(hid) ..
-                    (herr and (" (" .. tostring(herr) .. ")") or ""))
-            end
-        end
         if not prompt and okUI then
             local h, err = GameUI.prompt_at(PROMPT_X, PROMPT_Y, PROMPT_Z,
                 "Brian's Boatworks", openRoot)
@@ -400,6 +390,5 @@ vise.on_tick(function(_dt: number)
         end
     else
         dropPrompt()
-        toldInRange = false
     end
 end)
