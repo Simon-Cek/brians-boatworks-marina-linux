@@ -1,15 +1,16 @@
--- Brian's Boatworks & Marina - Linux remake, v0.3.0 (M3: recall/store)
+-- Brian's Boatworks & Marina - Linux remake, v0.4.0 (M4: sell + polish)
 -- The original mod (c) 2026 sjackp is Windows-only (DLL + ViceHook + NMVI UI); this is an
 -- independent Linux implementation for PengVIn + VISE. The boat catalog, prices, 45% resale
 -- rate and fleet-of-5 economy are inspired by the original; see PLAN.md for the roadmap.
 --
 -- M1 (done): map blip at the marina, interaction prompt at the hoist, menu.
 -- M2 (done): the 28-boat catalog, buying with cash, fleet of up to 5.
--- M3 (this build): recall a stored boat (spawns it in the water by the marina) and store an
---   active one again. Spawning follows leonida-patrol's proven VISE path: REQUEST_MODEL ->
---   HAS_MODEL_LOADED -> VISE::_CREATE_VEHICLE (retry while it answers 0) -> find the hull by
---   model near the spot -> mark it a mission entity so the game keeps it.
--- M4: selling at 45%.
+-- M3 (done): recall a stored boat (it appears right next to the player) and store it again.
+--   Spawning follows leonida-patrol's proven VISE path: REQUEST_MODEL -> HAS_MODEL_LOADED ->
+--   VISE::_CREATE_VEHICLE (retry while it answers 0) -> find the hull via GET_PED_NEARBY_VEHICLES
+--   enumeration -> mark it a mission entity so the game keeps it.
+-- M4 (this build): sell a stored boat for 45% of what it cost (with a confirmation); a boat
+--   destroyed while out returns to storage; prompt/blip/fleet are cleaned up on mod unload.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -20,7 +21,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.2-m3"
+local VERSION = "0.4.0-m4"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -38,6 +39,11 @@ local DOCK_SPRITE = 0x7d52716d -- BLIP_LOCATION_DOCK, the original's marina blip
 
 local MAX_FLEET = 5            -- the original's maxVessels
 local PAGE_SIZE = 10           -- boats per catalog page (menu holds 12 rows: + prev + next)
+-- Brian buys a boat back for 45% of what it cost (the original's resale rate, src/Resale.h).
+local RESALE_PERCENT = 45
+local function resaleOf(price)
+    return math.floor(price * RESALE_PERCENT / 100)
+end
 
 -- Last-resort recall spot only (used if the player ped can't be read): the water slip just west
 -- of the hoist. Normally a recall drops the hull right next to the player (see getRecallSpot),
@@ -109,6 +115,7 @@ end
 
 -- ---------- map blip ----------
 local blipDone = false
+local blipId = nil
 local function makeBlip()
     blipDone = true
     if not okUI then
@@ -121,6 +128,7 @@ local function makeBlip()
         say("dock-sprite blip failed (" .. tostring(err) .. "), trying a plain one")
         id, err = GameUI.map.blip(coords, { text = "Brian's Boatworks" })
     end
+    blipId = id
     say("map blip: " .. tostring(id) .. (err and (" (" .. tostring(err) .. ")") or ""))
 end
 
@@ -349,6 +357,24 @@ local function deleteEntity(h)
     local ok, err = pcall(vise.native.call, "ENTITY::_DELETE_ENTITY_DEFERRED", "h->", h)
     say("delete: deferred, type " .. tostring(kind))
     return ok, err
+end
+
+-- A boat that was out (state "a") but whose hull is gone - destroyed, sunk, or a record left
+-- over from a previous session - goes back to "stored", so the fleet stays truthful and the
+-- player can recall it again, GTA-style. Run periodically and whenever a fleet menu opens.
+local function reconcileFleet()
+    local changed = false
+    for _, b in ipairs(fleet) do
+        if b.state == "a" and (b.veh == nil or not entityExists(b.veh)) then
+            local c = catalogFor(b.model)
+            say(string.format("fleet: the %s is gone (hull %s) - back in storage",
+                c and c.name or "boat", tostring(b.veh)))
+            b.state = "s"
+            b.veh = nil
+            changed = true
+        end
+    end
+    if changed then saveFleet() end
 end
 
 -- One recall runs at a time; the tick walks these phases (leonida's load/create/find machine).
@@ -599,6 +625,7 @@ local function openBuyMenu(page)
 end
 
 local function openFleetMenu()
+    reconcileFleet() -- keep the shown states truthful (a destroyed boat goes back to storage)
     local descs = {}
     for i, b in ipairs(fleet) do
         local c = catalogFor(b.model)
@@ -638,12 +665,69 @@ local function openFleetMenu()
     end)
 end
 
+-- ---------- sell (M4: Brian buys a stored boat back for 45% of what it cost) ----------
+local function trySell(index)
+    local b = fleet[index]
+    if not b then return end
+    if b.state == "a" then
+        hint("That boat is out on the water - store it first and Brian will buy her back.", 5)
+        return
+    end
+    local c = catalogFor(b.model)
+    local name = c and c.name or ("Boat " .. index)
+    local cash = resaleOf(b.price)
+    -- Drop the record and persist BEFORE paying, so a storage failure never costs the player
+    -- the boat or the money (mirrors tryBuy's rollback).
+    local removed = table.remove(fleet, index)
+    if not saveFleet() then
+        table.insert(fleet, index, removed)
+        hint("Brian could not keep the record - the sale did not go through.", 5)
+        say(string.format("sell: storage failed for the %s - sale aborted", name))
+        return
+    end
+    credit(cash)
+    say(string.format("sold the %s for %d (paid %d)", name, cash, b.price))
+    hint(string.format("Sold the %s for %s. Thanks for the business!", name, moneyText(cash)), 6)
+end
+
+local function openSellMenu()
+    reconcileFleet() -- truthful states first (a destroyed boat becomes sellable storage)
+    local sellable = {}
+    for i, b in ipairs(fleet) do
+        if b.state ~= "a" then table.insert(sellable, i) end
+    end
+    local descs = {}
+    for _, i in ipairs(sellable) do
+        local b = fleet[i]
+        local c = catalogFor(b.model)
+        local name = c and c.name or ("Boat " .. i)
+        table.insert(descs, { text = string.format("%s - %s", name, moneyText(resaleOf(b.price))) })
+    end
+    if #descs == 0 then
+        table.insert(descs, { text = "No stored boats to sell - store one from My fleet." })
+    end
+    openList(descs, function(index: number)
+        if index > #sellable then return end -- the empty-fleet message: nothing to sell
+        local fi = sellable[index]
+        local b = fleet[fi]
+        if not b then openSellMenu() return end
+        local c = catalogFor(b.model)
+        local name = c and c.name or ("Boat " .. fi)
+        openList({
+            { text = string.format("Sell the %s for %s?", name, moneyText(resaleOf(b.price))) },
+            { text = "Back" },
+        }, function(choice: number)
+            if choice == 1 then trySell(fi) else openSellMenu() end
+        end)
+    end)
+end
+
 local function openRoot()
     say("menu: opened at the hoist")
     local descs = {
         { text = "Buy a boat" },
         { text = string.format("My fleet (%d/%d)", #fleet, MAX_FLEET) },
-        { text = "Sell a boat (M4, soon)" },
+        { text = "Sell a boat" },
         { text = "About" },
     }
     openList(descs, function(index: number)
@@ -652,10 +736,10 @@ local function openRoot()
         elseif index == 2 then
             openFleetMenu()
         elseif index == 3 then
-            hint("Selling boats arrives in M4 - Brian is still polishing the scales.", 4)
+            openSellMenu()
         elseif index == 4 then
-            hint("Linux remake v" .. VERSION .. ". Buy, recall and store are in; selling arrives in " ..
-                "M4. Recall a boat from My fleet to see her appear on the water. Original mod (c) sjackp.", 9)
+            hint("Linux remake v" .. VERSION .. ". Buy, recall, store and sell are all in. Recall a " ..
+                "boat from My fleet and she appears right next to you. Original mod (c) sjackp.", 9)
         else
             hint(descs[index].text .. " is not in this milestone yet.", 4)
         end
@@ -665,6 +749,7 @@ end
 -- ---------- prompt + tick ----------
 local prompt = nil
 local dbgT = 0.0
+local reconcileT = 0.0
 local function dropPrompt()
     if prompt then
         pcall(function() prompt:remove() end)
@@ -675,7 +760,7 @@ end
 
 local toldCash = false
 loadFleet()
-say("v" .. VERSION .. " loaded (M3: recall/store). GameUI " ..
+say("v" .. VERSION .. " loaded (M4: sell + polish). GameUI " ..
     (okUI and "found" or "NOT found (blip/menu need scripts/lib/game_ui.luau)"))
 
 vise.on_tick(function(_dt: number)
@@ -694,6 +779,12 @@ vise.on_tick(function(_dt: number)
         say(string.format("cash: wallet=%s bank=%s", tostring(w), tostring(b)))
     end
     tickSpawning(_dt)
+    -- Every ~2 s, return any boat whose hull is gone (destroyed while out) to storage.
+    reconcileT += _dt
+    if reconcileT >= 2.0 then
+        reconcileT = 0.0
+        reconcileFleet()
+    end
 
     local x, y = myPos()
     if not x then return end
@@ -720,4 +811,16 @@ vise.on_tick(function(_dt: number)
     else
         dropPrompt()
     end
+end)
+
+-- ---------- mod unload: tidy up ----------
+-- Mission-entity boats are deliberately left in the world (the player may be aboard one), and
+-- the fleet is saved on every change; persist once more as a safety net and drop the prompt +
+-- map blip so nothing is orphaned when the mod unloads.
+pcall(vise.on_unload, function()
+    dropPrompt()
+    if blipId ~= nil and okUI then
+        pcall(GameUI.remove_blip, blipId)
+    end
+    saveFleet()
 end)
