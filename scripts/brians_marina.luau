@@ -119,6 +119,14 @@
 --   with a refund if the work does not take. Each service confirms with its price first, and
 --   a telemetry logger (tank/body/engine + distance every 10 s while out) feeds vise.log so
 --   the prices can be tuned from real play.
+-- 0.3.7: the services verify late, not instantly (2026-12-23, field log): the first paid
+--   repair read the hull back in the same frame - unchanged - and refunded, while the mend
+--   actually landed seconds later (the next telemetry sample showed 100%). The health/fuel
+--   setters go through the game's ECS queue, so a service now charges, fires the setters and
+--   starts a small tick job (repairJob/refuelJob) that re-reads for up to 15 s: improvement =
+--   the verdict toast, no improvement = the refund, and a hull that slips away mid-service is
+--   refunded too. (The same field log: damage is real - body/engine fell while driving - but
+--   the tank never left 100% over 123 m, so fuel burn still needs longer drives to measure.)
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -129,7 +137,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.6"
+local VERSION = "0.3.7"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2187,10 +2195,22 @@ local function repairQuote(b, body, engine)
     local damage = math.max(1.0 - (body or 1.0), 1.0 - (engine or 1.0))
     return damage, math.floor(damage * (b.price or 0) * REPAIR_RATE + 0.5)
 end
+-- Service verification jobs (field log 2026-12-22/23): the health/fuel setters land through
+-- the game's ECS queue, not in the same frame - a read-back taken right after the setters
+-- still showed the old damage, and the hull mended itself seconds later. So a service charges,
+-- fires the setters, and a tick job re-reads for a while before declaring success; only a
+-- hull that never improved gets its money back.
+local repairJob = nil -- { veh, name, price, damage0, wait }
+local refuelJob = nil -- { veh, name, price, wait }
+local SERVICE_VERIFY_TIMEOUT = 15.0
 
 local function tryRepair(index)
     local b, veh, name = outBoatFor(index)
     if not b then return end
+    if repairJob then
+        notice("Brian is still mending her - one repair at a time.", 4)
+        return
+    end
     local body0, engine0 = readHullHealth(veh)
     local damage0, price = repairQuote(b, body0, engine0)
     if damage0 < 0.005 then
@@ -2213,23 +2233,11 @@ local function tryRepair(index)
     call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
     call("VEHICLE::SET_VEHICLE_BODY_HEALTH", "h,f32->", veh, 1.0)
     call("VEHICLE::SET_VEHICLE_ENGINE_HEALTH", "h,f32->", veh, 1.0)
-    local body1, engine1 = readHullHealth(veh)
-    local running = call("VEHICLE::GET_IS_VEHICLE_ENGINE_RUNNING", "h->b", veh)
-    local damage1 = math.max(1.0 - (body1 or 1.0), 1.0 - (engine1 or 1.0))
-    say(string.format(
-        "repair: the %s (hull %s) body %s -> %s, engine %s -> %s, damage %s -> %s, charged %d, engine_running now %s",
-        name, hullTag(veh), hullPct(body0), hullPct(body1), hullPct(engine0), hullPct(engine1),
-        hullPct(damage0), hullPct(damage1), price, tostring(running)))
-    if damage1 > damage0 - 0.01 then
-        -- the work did not take: the player keeps their money
-        credit(price)
-        say(string.format("repair: the %s did not mend - refund of %d issued", name, price))
-        notice("Brian's tools slipped - she did not mend, and you were not charged.", 6)
-    else
-        notice(string.format("The %s is mended - hull %s, engine %s. Brian charged %s.",
-            name, hullPct(body1), hullPct(engine1), moneyText(price)), 6)
-    end
-    openActiveBoatMenu() -- show her fresh numbers
+    say(string.format("repair: the %s (hull %s) body %s engine %s - mend fired, verifying, charged %d",
+        name, hullTag(veh), hullPct(body0), hullPct(engine0), price))
+    repairJob = { veh = veh, name = name, price = price, damage0 = damage0, wait = 0.0 }
+    notice(string.format("Brian is mending the %s - %s.", name, moneyText(price)), 4)
+    openActiveBoatMenu() -- the job's toast brings the verdict a few seconds later
 end
 
 local function openRepairConfirm(index)
@@ -2252,6 +2260,10 @@ end
 local function tryRefuel(index)
     local b, veh, name = outBoatFor(index)
     if not b then return end
+    if refuelJob then
+        notice("Brian is still filling her - one fill-up at a time.", 4)
+        return
+    end
     local _, _, petrol0 = readHullHealth(veh)
     if (petrol0 or 0.0) > 0.995 then
         notice(string.format("The %s is already full.", name), 4)
@@ -2284,18 +2296,11 @@ local function tryRefuel(index)
         return
     end
     call("VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH", "h,f32->", veh, 1.0)
-    local _, _, petrol1 = readHullHealth(veh)
-    say(string.format("refuel: the %s (hull %s) tank %s -> %s, charged %d (%s)",
-        name, hullTag(veh), hullPct(petrol0), hullPct(petrol1), price, detail))
-    if not petrol1 or petrol1 <= (petrol0 or 0.0) then
-        credit(price)
-        say(string.format("refuel: the %s did not take - refund of %d issued", name, price))
-        notice("The pump slipped - she did not fill up, and you were not charged.", 6)
-    else
-        notice(string.format("The %s is filled up - %s. Brian charged %s.",
-            name, detail, moneyText(price)), 6)
-    end
-    openActiveBoatMenu() -- show her fresh numbers
+    say(string.format("refuel: the %s (hull %s) tank %s - fill fired, verifying, charged %d (%s)",
+        name, hullTag(veh), hullPct(petrol0), price, detail))
+    refuelJob = { veh = veh, name = name, price = price, wait = 0.0 }
+    notice(string.format("Brian is filling the %s up - %s.", name, moneyText(price)), 4)
+    openActiveBoatMenu() -- the job's toast brings the verdict a few seconds later
 end
 
 local function openRefuelConfirm(index)
@@ -2317,6 +2322,65 @@ local function openRefuelConfirm(index)
     }, function(choice: number)
         if choice == 1 then tryRefuel(index) else openActiveBoatMenu() end
     end)
+end
+
+-- Re-read the hull while the mend settles; the verdict (and any refund) comes from here.
+local function tickRepairJob(dt)
+    local j = repairJob
+    if not j then return end
+    j.wait += dt
+    if not entityExists(j.veh) then
+        credit(j.price)
+        say(string.format("repair: the %s is gone mid-mend - refund of %d issued", j.name, j.price))
+        notice("The hull slipped away mid-mend - Brian refunded you.", 5)
+        repairJob = nil
+        return
+    end
+    local body, engine = readHullHealth(j.veh)
+    local damage = math.max(1.0 - (body or 1.0), 1.0 - (engine or 1.0))
+    if damage < j.damage0 - 0.01 then
+        say(string.format("repair: the %s (hull %s) mended - damage %s -> %s after %.1fs, charged %d",
+            j.name, hullTag(j.veh), hullPct(j.damage0), hullPct(damage), j.wait, j.price))
+        notice(string.format("The %s is mended - Brian charged %s.", j.name, moneyText(j.price)), 5)
+        repairJob = nil
+        return
+    end
+    if j.wait >= SERVICE_VERIFY_TIMEOUT then
+        credit(j.price)
+        say(string.format("repair: the %s never mended (damage still %s after %.0fs) - refund of %d issued",
+            j.name, hullPct(damage), j.wait, j.price))
+        notice("Brian's tools slipped - she did not mend, and you were not charged.", 6)
+        repairJob = nil
+    end
+end
+
+-- Re-read the tank while the fill settles; success = the tank actually reached full.
+local function tickRefuelJob(dt)
+    local j = refuelJob
+    if not j then return end
+    j.wait += dt
+    if not entityExists(j.veh) then
+        credit(j.price)
+        say(string.format("refuel: the %s is gone mid-fill - refund of %d issued", j.name, j.price))
+        notice("The hull slipped away mid-fill - Brian refunded you.", 5)
+        refuelJob = nil
+        return
+    end
+    local _, _, petrol = readHullHealth(j.veh)
+    if (petrol or 0.0) > 0.995 then
+        say(string.format("refuel: the %s (hull %s) tank full after %.1fs, charged %d",
+            j.name, hullTag(j.veh), j.wait, j.price))
+        notice(string.format("The %s is filled up - Brian charged %s.", j.name, moneyText(j.price)), 5)
+        refuelJob = nil
+        return
+    end
+    if j.wait >= SERVICE_VERIFY_TIMEOUT then
+        credit(j.price)
+        say(string.format("refuel: the %s never filled (tank still %s after %.0fs) - refund of %d issued",
+            j.name, hullPct(petrol), j.wait, j.price))
+        notice("The pump slipped - she did not fill up, and you were not charged.", 6)
+        refuelJob = nil
+    end
 end
 
 -- One section for the hull that is out: her live numbers, then the two services as clean
@@ -2427,6 +2491,8 @@ vise.on_tick(function(_dt: number)
     tickDelete(_dt)
     tickScan()
     tickTelemetry(_dt)
+    tickRepairJob(_dt)
+    tickRefuelJob(_dt)
     -- Every ~2 s, return any boat whose hull is gone (destroyed while out) to storage.
     reconcileT += _dt
     if reconcileT >= 2.0 then

@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.3.6 loaded ...`.
+`brians-marina: v0.3.7 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -105,9 +105,11 @@ can be recalled again.
   the original type items go back on and the record rolls back. Finishes are stored per boat
   and re-applied on recall.
 - **Repair & refuel** live under one **Active boat** menu item, and both charge money through
-  the wallet with a refund if the work does not take. **Repair** costs the worse of body/engine
-  shortfall × purchase price × `REPAIR_RATE`, then restores health via `SET_VEHICLE_FIXED` +
-  the two health setters (this build reports vehicle health as normalized 0.0–1.0 floats).
+  the wallet — then verify over the following seconds (the health/fuel setters land through the
+  game's ECS queue, not instantly), with a refund if the hull never improves. **Repair** costs
+  the worse of body/engine shortfall × purchase price × `REPAIR_RATE`, then restores health via
+  `SET_VEHICLE_FIXED` + the two health setters (this build reports vehicle health as normalized
+  0.0–1.0 floats).
   **Refuel** costs the gallons she is short × $4.29 — the game's own Key Lento pump price —
   with the gallons coming from `_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL` (capacity + level
   summed over her tanks; until that probe is field-verified a flat `FULL_TANK_FEE` stands in,

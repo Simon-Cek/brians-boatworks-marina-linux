@@ -233,6 +233,15 @@ price × `REPAIR_RATE` (10%). Both confirm with their price, charge via `spend()
 the work does not take. A telemetry logger (tank/body/engine + walked distance every 10 s while
 out) feeds vise.log so both prices can be tuned from real play instead of guesswork.
 
+**v0.3.7 — services verify late, not instantly (2026-12-23, field log):** the first paid
+repair read the hull back in the same frame — unchanged — and refunded, while the mend
+actually landed seconds later (the next telemetry sample showed 100%): the health/fuel
+setters go through the game's ECS queue, not the call stack. A service now charges, fires
+the setters, and a small tick job (`repairJob`/`refuelJob`) re-reads for up to 15 s —
+improvement = the verdict toast, no improvement = the refund, a hull lost mid-service = a
+refund too. The same field log also proved damage is real (body/engine fell while driving)
+but the tank never left 100% over 123 m — fuel burn still needs longer drives to measure.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -280,11 +289,12 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.6 (built 2026-12-22, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.7 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
-at 10% of hull value per damage point — with price confirmations, refunds on failed work, and a
-telemetry logger to tune both from real play.
+at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters
+land through the game's ECS queue) with refunds only when the hull truly never improves. A
+telemetry logger feeds vise.log so both prices can be tuned from real play.
 
 Next candidates (the user's
 call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
