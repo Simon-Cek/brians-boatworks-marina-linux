@@ -362,6 +362,12 @@ removed: the v0.3.19 menu-routing diagnostic (`openList` open/picked logging), t
 damage experiment, and the v0.3.15 `readPartProbes()` signal sweep (repair log + telemetry).
 Behaviour is unchanged — buy/sell/fleet/recall/refuel/repair are exactly as field-verified.
 
+**v0.3.21 — root-menu redesign (2026-12-23):** the boat that is out leads the menu as
+"<boat name> (Active)" and only appears while a boat is really out (the dead-end "No boat is out"
+tap is gone); order is Active / My fleet / Buy / Sell / Respray / About. Routing became
+action-tagged instead of index-based so the conditional first row can't shift the items below it.
+The Active-boat submenu drops the boat name from its status line (it lives in the root label now).
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions

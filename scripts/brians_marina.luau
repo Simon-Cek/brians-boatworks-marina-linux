@@ -208,6 +208,11 @@
 --   permanent deformation, door state, part-group totals, and the per-part raw-damage sweep all
 --   read nothing for it - so it is closed as a cosmetic limitation (PLAN.md). Buy/sell/fleet/recall/
 --   refuel/repair are unchanged and field-verified.
+-- 0.3.21: root-menu redesign. The out boat now leads the menu as "<boat name> (Active)" and only
+--   appears while a boat is really out (no more dead-end "No boat is out" tap); the order is
+--   Active / My fleet / Buy / Sell / Respray / About. Routing is action-tagged, not index-based, so
+--   the conditional first row can't shift the items below it. The Active-boat submenu drops the boat
+--   name from its status line (it lives in the root label now): "Bodywork .. - engine .. - hull .. - tank ..".
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -218,7 +223,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.20"
+local VERSION = "0.3.21"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2175,30 +2180,41 @@ local openActiveBoatMenu
 
 local function openRoot()
     say("menu: opened at the hoist")
-    local descs = {
-        { text = "Buy a boat" },
-        { text = string.format("My fleet (%d/%d)", #fleet, MAX_FLEET) },
-        { text = "Sell a boat" },
-        { text = "Respray" },
-        { text = "Active boat" },
-        { text = "About" },
-    }
+    -- Action-tagged rows: routing follows the tag, not the row index, so the out-boat item
+    -- can come and go (only offered while a boat is really out) without shifting the items
+    -- below it. Order: the out boat first, then My fleet, then Buy / Sell / Respray, About last.
+    reconcileFleet() -- truthful states first, so the out-boat row only shows for a boat that is out
+    local items = {}
+    local function add(text, action)
+        items[#items + 1] = { text = text, action = action }
+    end
+    local outIdx = outBoatIndex()
+    if outIdx then
+        local oc = catalogFor(fleet[outIdx].model)
+        add((oc and oc.name or ("Boat " .. outIdx)) .. " (Active)", "active")
+    end
+    add(string.format("My fleet (%d/%d)", #fleet, MAX_FLEET), "fleet")
+    add("Buy a boat", "buy")
+    add("Sell a boat", "sell")
+    add("Respray", "respray")
+    add("About", "about")
+    local descs = {}
+    for _, it in ipairs(items) do descs[#descs + 1] = { text = it.text } end
     openList(descs, function(index: number)
-        if index == 1 then
-            openBuyMenu(1)
-        elseif index == 2 then
-            openFleetMenu()
-        elseif index == 3 then
-            openSellMenu()
-        elseif index == 4 then
-            openResprayMenu()
-        elseif index == 5 then
+        local action = items[index] and items[index].action
+        if action == "active" then
             openActiveBoatMenu()
-        elseif index == 6 then
+        elseif action == "fleet" then
+            openFleetMenu()
+        elseif action == "buy" then
+            openBuyMenu(1)
+        elseif action == "sell" then
+            openSellMenu()
+        elseif action == "respray" then
+            openResprayMenu()
+        elseif action == "about" then
             notice("Linux remake v" .. VERSION .. ". Buy, recall, store, sell, respray, repair and refuel are all in. " ..
                 "Recall a boat from My fleet and she lands at your saved water spot. Original mod (c) sjackp.", 9)
-        else
-            notice(descs[index].text .. " is not in this milestone yet.", 4)
         end
     end)
 end
@@ -2586,14 +2602,12 @@ openActiveBoatMenu = function()
         return
     end
     local b = fleet[index]
-    local c = catalogFor(b.model)
-    local name = c and c.name or ("Boat " .. index)
     local body, engine, petrol = readHullHealth(b.veh)
     local deform = readDeformation(b.veh)
     local doors = readBrokenDoors(b.veh)
     openList({
-        { text = string.format("The %s - bodywork %s - engine %s - hull %s - tank %s",
-            name, bodyworkText(deform, doors), hullPct(engine), hullPct(body), hullPct(petrol)) },
+        { text = string.format("Bodywork %s - engine %s - hull %s - tank %s",
+            bodyworkText(deform, doors), hullPct(engine), hullPct(body), hullPct(petrol)) },
         { text = "Repair" },
         { text = "Refuel" },
         { text = "Back" },
