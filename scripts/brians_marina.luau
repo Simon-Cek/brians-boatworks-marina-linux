@@ -186,6 +186,14 @@
 --   bodywork service. A bodywork-only job verifies by "the boat survived" (the cover's damage and
 --   its mend are both invisible to every detector, so there is no improvement to measure) instead
 --   of the improvement check that would always refund it.
+-- 0.3.17: the part natives are no-ops on this build, so the repair now RESPAWNS the hull
+--   (2026-12-23, v0.3.16 session): the mend fired with clear/doors/reset/scale all true and every
+--   probe still read 0 (deform 0, doors[], brk 0, eLvl/bLvl/ePg 0) on a visibly broken-off cover -
+--   no signature of the part-damage system can see or fix it here. A repair is now a rebuild: the
+--   charge is taken, a fresh hull of the same model is spawned at the old hull's spot (the proven
+--   recall load/create/find machine), her recorded paint + finish are re-fitted, the old hull is
+--   sent away, and the fleet re-links to the new one. A pristine hull is a guaranteed fix for
+--   every damage layer at once; a failed rebuild refunds and leaves the old hull untouched.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -196,7 +204,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.16"
+local VERSION = "0.3.17"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2340,27 +2348,41 @@ end
 -- still showed the old damage, and the hull mended itself seconds later. So a service charges,
 -- fires the setters, and a tick job re-reads for a while before declaring success; only a
 -- hull that never improved gets its money back.
-local repairJob = nil -- { veh, name, price, damage0, wait }
+local respawnJob = nil -- { idx, model, name, veh0, x, y, z, heading, price, bodyworkOnly, phase, wait, known, hull }
 local refuelJob = nil -- { veh, name, price, wait }
 local SERVICE_VERIFY_TIMEOUT = 15.0
 
 local function tryRepair(index)
     local b, veh, name = outBoatFor(index)
     if not b then return end
-    if repairJob then
-        notice("Brian is still mending her - one repair at a time.", 4)
+    if respawnJob then
+        notice("Brian is still rebuilding her - one repair at a time.", 4)
+        return
+    end
+    -- A hull cannot be rebuilt while someone sits on it (the old one is sent away and you would be
+    -- dropped mid-air): the player steps out first, when the ride check can see them.
+    local okIn, inBoat = pcall(vise.native.call, "PED::IS_PED_IN_VEHICLE", "h,h,b->b", me(), veh, false)
+    if okIn and inBoat == true then
+        notice(string.format("Brian can't mend the %s while you're aboard - step out first.", name), 5)
+        say(string.format("repair: declined - the player is aboard the %s (hull %s)", name, hullTag(veh)))
         return
     end
     local body0, engine0 = readHullHealth(veh)
-    local deform0 = readDeformation(veh)
-    local doors0 = readBrokenDoors(veh)
     local damage0, price = repairQuote(b, body0, engine0)
-    -- The detectors CANNOT see cover (collision) damage: health, permanent deformation and
-    -- broken-doors all read clean on a visibly bent hull (v0.3.15 session - the gate refused the
-    -- job, so the comprehensive mend never even fired). The gate therefore defers to the player:
-    -- any repair request proceeds; no detectable health damage = a flat-fee bodywork service.
+    -- Repair is a rebuild (v0.3.17): the part-damage natives are no-ops on this build (a mend
+    -- fired with every setter true and all probes still read 0 on a broken-off cover), so a fresh
+    -- hull is the only guaranteed fix - for the cover and every other damage layer at once. No
+    -- detectable health damage = a flat-fee bodywork service; health damage = the full quote.
     local bodyworkOnly = damage0 < 0.005
     if bodyworkOnly then price = BODYWORK_REPAIR_FEE end
+    -- Remember where she stands so the fresh hull is built in the same spot, pointing the same way.
+    local okc, hx, hy, hz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", veh, true)
+    if not (okc and hx) then
+        notice("Brian could not find her on the slips.", 4)
+        return
+    end
+    local okH, hdg = pcall(vise.native.call, "ENTITY::GET_ENTITY_HEADING", "h->f32", veh)
+    local heading = (okH and hdg) or 0.0
     local cash = getMoney()
     if not cash then
         notice("Brian could not check your account.", 4)
@@ -2374,39 +2396,30 @@ local function tryRepair(index)
         notice("Brian could not charge your account.", 4)
         return
     end
-    call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
-    local okReset, errReset = pcall(vise.native.call, "ENTITY::_RESET_ENTITY_DAMAGE_STATE", "h->", veh)
-    -- comprehensive damage clear: the part-layer repair (SET_VEHICLE_FIXED + the setters below)
-    -- never touched the cover, so also fire _SET_CLEAR_VEHICLE_DAMAGE (signature a guess, logged).
-    local okClear, errClear = pcall(vise.native.call, "VEHICLE::_SET_CLEAR_VEHICLE_DAMAGE", "h->", veh)
-    local okDoors, errDoors = pcall(vise.native.call, "VEHICLE::_FORCE_VEHICLE_DOORS_CLOSED", "h->", veh)
-    -- zero the deformation layer: scale 0 should snap bent panels back.
-    local okScale, errScale = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_DEFORMATION_SCALE", "h,f32->", veh, 0.0)
-    -- repair the broken panels/doors directly (the cover is door 4); the part-index signature
-    -- is a guess, pcall-wrapped and logged so a wrong guess shows up as ERR, not a crash.
-    local doorRepairs = {}
-    for _, d in ipairs(doors0) do
-        local okR, errR = pcall(vise.native.call, "VEHICLE::_REPAIR_VEHICLE_PART", "h,i32->", veh, d)
-        doorRepairs[#doorRepairs + 1] = string.format("%d:%s", d, okR and "ok" or ("ERR(" .. tostring(errR) .. ")"))
+    -- The find phase only sees hulls near the player (the game streams vehicles in near them and
+    -- GET_PED_NEARBY_VEHICLES is player-centric - a spot far away never materialises), so the fresh
+    -- hull must spawn where the player can see it: at the old hull's own spot when she is close, or
+    -- at the marina water spot when she is far (the rebuild brings her home; the old hull is sent
+    -- away from wherever she was). Only the hull we are about to build may be adopted by the find
+    -- phase: the old hull and any same-model ambient boat are excluded (the recall's guard).
+    local known = {}
+    local oldIsNear = false
+    for _, h in nearbyVehicles() do
+        known[h] = true
+        if h == veh then oldIsNear = true end
     end
-    call("VEHICLE::SET_VEHICLE_BODY_HEALTH", "h,f32->", veh, 1.0)
-    call("VEHICLE::SET_VEHICLE_ENGINE_HEALTH", "h,f32->", veh, 1.0)
-    local diag = {}
-    local okDef, defVal = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PERMANENT_DEFORMATION", "h->f32", veh)
-    diag[#diag + 1] = okDef and string.format("deform=%s", tostring(defVal)) or ("deform=ERR(" .. tostring(defVal) .. ")")
-    local doorsAfter = readBrokenDoors(veh)
-    diag[#diag + 1] = string.format("doors0=[%s] doors_after=[%s]", table.concat(doors0, ","), table.concat(doorsAfter, ","))
-    local okPgB, bodyPg = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PART_GROUP_DAMAGE", "h,u32->f32", veh, 0x7570E9F7)
-    local okPgE, engPg = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PART_GROUP_DAMAGE", "h,u32->f32", veh, 0xC647B0E0)
-    diag[#diag + 1] = okPgB and string.format("body_pg=%s", tostring(bodyPg)) or "body_pg=ERR"
-    diag[#diag + 1] = okPgE and string.format("eng_pg=%s", tostring(engPg)) or "eng_pg=ERR"
-    diag[#diag + 1] = "probes " .. readPartProbes(veh)
-    say(string.format("repair: the %s (hull %s) body %s engine %s deform0=%s doors0=[%s]%s - mend fired, verifying, charged %d | clear=%s doors=%s reset=%s scale=%s parts=[%s] | %s",
-        name, hullTag(veh), hullPct(body0), hullPct(engine0), tostring(deform0), table.concat(doors0, ","),
-        bodyworkOnly and " (bodywork-only)" or "", price,
-        tostring(okClear), tostring(okDoors), tostring(okReset), tostring(okScale), table.concat(doorRepairs, " "), table.concat(diag, " ")))
-    repairJob = { veh = veh, name = name, price = price, damage0 = damage0, deform0 = deform0, doors0 = doors0, bodyworkOnly = bodyworkOnly, wait = 0.0 }
-    notice(string.format("Brian is mending the %s - %s.", name, moneyText(price)), 4)
+    known[veh] = true
+    local spawnX, spawnY, spawnZ = hx, hy, hz
+    if not oldIsNear then
+        spawnX, spawnY, spawnZ = getRecallSpot()
+        say(string.format("repair: the %s is far from you - the rebuild will land her at the marina water spot", name))
+    end
+    respawnJob = { idx = index, model = b.model, name = name, veh0 = veh, x = spawnX, y = spawnY, z = spawnZ,
+        heading = heading, price = price, bodyworkOnly = bodyworkOnly, phase = "load", wait = 0.0, known = known }
+    say(string.format("repair: the %s (hull %s) body %s engine %s%s - rebuilding at (%.1f, %.1f, %.1f) hdg %.2f, charged %d",
+        name, hullTag(veh), hullPct(body0), hullPct(engine0), bodyworkOnly and " (bodywork-only)" or "",
+        spawnX, spawnY, spawnZ, heading, price))
+    notice(string.format("Brian is rebuilding the %s - %s.", name, moneyText(price)), 4)
     openActiveBoatMenu() -- the job's toast brings the verdict a few seconds later
 end
 
@@ -2494,52 +2507,76 @@ local function openRefuelConfirm(index)
     end)
 end
 
--- Re-read the hull while the mend settles; the verdict (and any refund) comes from here.
-local function tickRepairJob(dt)
-    local j = repairJob
+-- The rebuild walks the same load/create/find machine the recall uses, but at the old hull's spot.
+-- A pristine hull is the guaranteed fix for every damage layer at once (the part-damage natives are
+-- no-ops on this build). When she surfaces the fleet re-links to her, her recorded paint + finish
+-- are re-fitted, and the old hull is sent away. Any failure refunds and leaves the old hull be.
+local function failRebuild(why)
+    local j = respawnJob
+    if not j then return end
+    credit(j.price)
+    say(string.format("repair: the %s rebuild failed (%s) - refund of %d issued, the old hull stays", j.name, why, j.price))
+    notice(string.format("Brian couldn't rebuild the %s: %s - you were not charged.", j.name, why), 6)
+    respawnJob = nil
+end
+
+local function tickRespawnJob(dt)
+    local j = respawnJob
     if not j then return end
     j.wait += dt
-    if not entityExists(j.veh) then
-        credit(j.price)
-        say(string.format("repair: the %s is gone mid-mend - refund of %d issued", j.name, j.price))
-        notice("The hull slipped away mid-mend - Brian refunded you.", 5)
-        repairJob = nil
-        return
-    end
-    local body, engine = readHullHealth(j.veh)
-    local damage = math.max(1.0 - (body or 1.0), 1.0 - (engine or 1.0))
-    -- bodywork-only: the cover's damage AND its mend are both invisible to every detector, so
-    -- there is no improvement to measure - the comprehensive repair ran (it is fired synchronously
-    -- above), the boat is here, so charge and be done (v0.3.15: the old improvement check would
-    -- never fire for a cover-only job and always refunded, while the mend never even got to run).
-    if j.bodyworkOnly then
-        say(string.format("repair: the %s (hull %s) bodywork serviced after %.1fs, charged %d",
-            j.name, hullTag(j.veh), j.wait, j.price))
-        notice(string.format("The %s's bodywork is done - Brian charged %s.", j.name, moneyText(j.price)), 5)
-        repairJob = nil
-        return
-    end
-    local deform = readDeformation(j.veh)
-    local doorsNow = readBrokenDoors(j.veh)
-    -- a mend counts when the health damage fell OR the deformation layer fell OR a broken panel
-    -- was cleared (bodywork-only jobs never move the health number or the deformation value).
-    local healthBetter = damage < j.damage0 - 0.01
-    local deformBetter = j.deform0 ~= nil and deform ~= nil and deform < j.deform0 - 0.005
-    local doorsBetter = #doorsNow < #(j.doors0 or {})
-    if healthBetter or deformBetter or doorsBetter then
-        say(string.format("repair: the %s (hull %s) mended - damage %s -> %s, deform %s -> %s, doors [%s] -> [%s] after %.1fs, charged %d",
-            j.name, hullTag(j.veh), hullPct(j.damage0), hullPct(damage),
-            tostring(j.deform0), tostring(deform), table.concat(j.doors0 or {}, ","), table.concat(doorsNow, ","), j.wait, j.price))
-        notice(string.format("The %s is mended - Brian charged %s.", j.name, moneyText(j.price)), 5)
-        repairJob = nil
-        return
-    end
-    if j.wait >= SERVICE_VERIFY_TIMEOUT then
-        credit(j.price)
-        say(string.format("repair: the %s never mended (damage still %s, deform still %s, doors still [%s] after %.0fs) - refund of %d issued",
-            j.name, hullPct(damage), tostring(deform), table.concat(doorsNow, ","), j.wait, j.price))
-        notice("Brian's tools slipped - she did not mend, and you were not charged.", 6)
-        repairJob = nil
+    if j.phase == "load" then
+        if j.wait > MODEL_LOAD_TIMEOUT then failRebuild("her model never loaded") return end
+        call("STREAMING::REQUEST_MODEL", "u64->", j.model) -- keep asking until it loads
+        local loaded, err = call("STREAMING::HAS_MODEL_LOADED", "u64->b", j.model)
+        if err == nil and loaded == true then
+            j.phase, j.wait = "create", 0.0
+        end
+    elseif j.phase == "create" then
+        if j.wait > CREATE_TIMEOUT then failRebuild("the slip was busy") return end
+        local taken, err = call("VISE::_CREATE_VEHICLE", "u64,v3,f32->i32", j.model, j.x, j.y, j.z, j.heading)
+        if err == nil and taken == 0 then
+            return -- queue busy: try again next tick
+        elseif err == nil and taken == 1 then
+            j.phase, j.wait = "find", 0.0
+        else
+            local what = "an error"
+            if err == nil then what = tostring(taken) end
+            failRebuild("the crane answered " .. what)
+        end
+    elseif j.phase == "find" then
+        if j.wait > FIND_TIMEOUT then failRebuild("she was created but never surfaced") return end
+        local hull = findHull(j.model, j.x, j.y, j.z, FIND_RADIUS, j.known)
+        if hull then
+            call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", hull, true, true)
+            j.hull = hull
+            j.phase, j.wait = "settle", 0.0
+        end
+    elseif j.phase == "settle" then
+        local hull = j.hull
+        if not handleValid(hull) or not entityExists(hull) then
+            failRebuild("the fresh hull never made it to solid ground")
+            return
+        end
+        -- Build her in the exact spot the old hull stood (a nudge if the crane dropped her off),
+        -- re-link the fleet to her, re-fit her recorded paint + finish, then send the old hull away.
+        moveHullTo(hull, j.x, j.y, j.z)
+        local b = fleet[j.idx]
+        if b then
+            b.state = "a"
+            b.veh = hull
+            saveFleet()
+            if b.finish then
+                startFinishFromRecord(hull, j.name, b.finish, b.paint)
+            elseif b.paint then
+                startPaint(hull, b.paint, j.name, true)
+            end
+        end
+        local w = inWater(hull)
+        say(string.format("repair: the %s is rebuilt (hull %s at %.1f, %.1f, %.1f inWater=%s) - old hull sent away, charged %d",
+            j.name, hullTag(hull), j.x, j.y, j.z, tostring(w), j.price))
+        notice(string.format("The %s is rebuilt - Brian charged %s.", j.name, moneyText(j.price)), 5)
+        startDelete(j.veh0, j.name, nil) -- the old hull is scrap now: send it away (rec nil = leave the fleet alone)
+        respawnJob = nil
     end
 end
 
@@ -2684,7 +2721,7 @@ vise.on_tick(function(_dt: number)
     tickDelete(_dt)
     tickScan()
     tickTelemetry(_dt)
-    tickRepairJob(_dt)
+    tickRespawnJob(_dt)
     tickRefuelJob(_dt)
     -- Every ~2 s, return any boat whose hull is gone (destroyed while out) to storage.
     reconcileT += _dt
