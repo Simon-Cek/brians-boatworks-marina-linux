@@ -179,6 +179,13 @@
 --   signals - broken-off part count, body/engine damage levels, engine part-group relative
 --   damage total - in the repair log AND every telemetry sample, so the next field test shows
 --   which signal actually tracks the cover and can drive the indicator + gate next round.
+-- 0.3.16: the gate was the blocker (2026-12-23, v0.3.15 session): a repair was refused silently
+--   ("already in top shape") because every detector read clean on a visibly bent cover - so the
+--   comprehensive mend, including _SET_CLEAR_VEHICLE_DAMAGE, never even fired. The gate now
+--   defers to the player: any repair request proceeds; no detectable health damage = a flat-fee
+--   bodywork service. A bodywork-only job verifies by "the boat survived" (the cover's damage and
+--   its mend are both invisible to every detector, so there is no improvement to measure) instead
+--   of the improvement check that would always refund it.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -189,7 +196,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.15"
+local VERSION = "0.3.16"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2348,15 +2355,11 @@ local function tryRepair(index)
     local deform0 = readDeformation(veh)
     local doors0 = readBrokenDoors(veh)
     local damage0, price = repairQuote(b, body0, engine0)
-    -- collision damage lives in two invisible layers: mesh deformation AND the door/panel
-    -- broken state (the engine cover is door 4) - neither shows up in the health getters, so
-    -- gate on all three (v0.3.13 log: cover bent while bodywork read ok and repair was refused).
-    local bent = (deform0 ~= nil and deform0 > 0.005) or #doors0 > 0
-    local bodyworkOnly = damage0 < 0.005 and bent
-    if damage0 < 0.005 and not bodyworkOnly then
-        notice(string.format("The %s is already in top shape - nothing to mend.", name), 4)
-        return
-    end
+    -- The detectors CANNOT see cover (collision) damage: health, permanent deformation and
+    -- broken-doors all read clean on a visibly bent hull (v0.3.15 session - the gate refused the
+    -- job, so the comprehensive mend never even fired). The gate therefore defers to the player:
+    -- any repair request proceeds; no detectable health damage = a flat-fee bodywork service.
+    local bodyworkOnly = damage0 < 0.005
     if bodyworkOnly then price = BODYWORK_REPAIR_FEE end
     local cash = getMoney()
     if not cash then
@@ -2411,14 +2414,10 @@ local function openRepairConfirm(index)
     local b, veh, name = outBoatFor(index)
     if not b then return end
     local body, engine = readHullHealth(veh)
-    local deform = readDeformation(veh)
-    local doors = readBrokenDoors(veh)
     local damage, price = repairQuote(b, body, engine)
-    local bodyworkOnly = damage < 0.005 and ((deform ~= nil and deform > 0.005) or #doors > 0)
-    if damage < 0.005 and not bodyworkOnly then
-        notice(string.format("The %s is already in top shape - nothing to mend.", name), 4)
-        return
-    end
+    -- gate defers to the player (the detectors cannot see cover damage - see tryRepair):
+    -- no detectable health damage = a flat-fee bodywork service.
+    local bodyworkOnly = damage < 0.005
     if bodyworkOnly then price = BODYWORK_REPAIR_FEE end
     openList({
         { text = string.format("Repair the %s for %s?", name, moneyText(price)) },
@@ -2509,6 +2508,17 @@ local function tickRepairJob(dt)
     end
     local body, engine = readHullHealth(j.veh)
     local damage = math.max(1.0 - (body or 1.0), 1.0 - (engine or 1.0))
+    -- bodywork-only: the cover's damage AND its mend are both invisible to every detector, so
+    -- there is no improvement to measure - the comprehensive repair ran (it is fired synchronously
+    -- above), the boat is here, so charge and be done (v0.3.15: the old improvement check would
+    -- never fire for a cover-only job and always refunded, while the mend never even got to run).
+    if j.bodyworkOnly then
+        say(string.format("repair: the %s (hull %s) bodywork serviced after %.1fs, charged %d",
+            j.name, hullTag(j.veh), j.wait, j.price))
+        notice(string.format("The %s's bodywork is done - Brian charged %s.", j.name, moneyText(j.price)), 5)
+        repairJob = nil
+        return
+    end
     local deform = readDeformation(j.veh)
     local doorsNow = readBrokenDoors(j.veh)
     -- a mend counts when the health damage fell OR the deformation layer fell OR a broken panel

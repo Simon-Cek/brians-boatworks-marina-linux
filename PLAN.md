@@ -301,6 +301,14 @@ part count, body/engine damage levels, engine part-group relative damage total �
 AND every telemetry sample, so the next field test shows which signal tracks the cover and can
 drive the indicator + gate next round.
 
+**v0.3.16 — the gate was the blocker (2026-12-23, v0.3.15 session):** a repair was refused
+silently ("already in top shape") because every detector read clean on a visibly bent cover — so
+the comprehensive mend, including `_SET_CLEAR_VEHICLE_DAMAGE`, never even fired. The gate now
+defers to the player: any repair request proceeds; no detectable health damage = a flat-fee
+bodywork service. A bodywork-only job verifies by "the boat survived" (the cover's damage and its
+mend are both invisible to every detector, so there is no improvement to measure) instead of the
+improvement check that would always refund it.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -348,7 +356,7 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.15 (built 2026-12-22/23, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.16 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
 at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters
