@@ -283,6 +283,15 @@ bent, and every telemetry line logs the raw deform value too — free calibratio
 unknown scale, so it can later become a proper percentage and a proportional repair price.
 v0.3.13 reordered that header at the player's request: boat name - bodywork - engine - hull - tank.
 
+**v0.3.14 — the engine cover lives in a third invisible layer (2026-12-23, v0.3.13 session):**
+a wall crash bent the cover while health read 100% AND permanent deformation read 0 — the
+indicator said "ok" and the gate refused the job. The cover is tracked by the door/panel broken
+state (`_IS_VEHICLE_DOOR_BROKEN`; the bonnet is script door 4), which neither health nor
+deformation sees. The indicator now reads "bent" when a door is broken, the gate accepts broken
+panels, the mend fires `_REPAIR_VEHICLE_PART` per broken door (part-index signature is a guess,
+pcall-wrapped + logged), and the verify job counts a cleared door as a mend. Telemetry logs
+`doors[..]` every sample.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -330,7 +339,7 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.13 (built 2026-12-22/23, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.14 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
 at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters
