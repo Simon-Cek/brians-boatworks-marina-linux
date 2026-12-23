@@ -171,6 +171,14 @@
 --   the repair gate accepts broken panels, the mend fires _REPAIR_VEHICLE_PART per broken door
 --   (part-index signature is a guess, pcall-wrapped + logged), and the verify job counts a
 --   cleared door as a mend. Telemetry logs doors[..] every sample.
+-- 0.3.15: the cover damage is invisible to ALL THREE detectors (2026-12-23, v0.3.14 session):
+--   a repair ran with doors0=[] and deform0=0 (it only fixed engine health), yet the engine
+--   cover stayed bent - so the damage lives in the part-damage system, which health, permanent
+--   deformation and broken-doors never see. The mend now also fires _SET_CLEAR_VEHICLE_DAMAGE
+--   (a comprehensive clear, signature a guess), and a readPartProbes() block logs the part-layer
+--   signals - broken-off part count, body/engine damage levels, engine part-group relative
+--   damage total - in the repair log AND every telemetry sample, so the next field test shows
+--   which signal actually tracks the cover and can drive the indicator + gate next round.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -181,7 +189,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.14"
+local VERSION = "0.3.15"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2225,6 +2233,24 @@ local function bodyworkText(deform, brokenDoors)
     end
     return "ok"
 end
+-- Part-layer probe: the engine cover's visual damage is invisible to health, permanent
+-- deformation AND broken-doors (v0.3.14 log: doors[] deform 0 yet the cover stayed bent), so it
+-- must live in the part-damage system. Probe it - broken-off part count, body/engine damage
+-- levels, engine part-group relative damage total. Each call is pcall'd on its own; a wrong
+-- signature guess shows up as "?" in the log rather than crashing, and the values tell us which
+-- signal actually tracks the cover so the indicator + gate can use it next round.
+local function readPartProbes(veh)
+    local d = {}
+    local okBP, brokenOff = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_NUM_OF_BROKEN_OFF_PARTS", "h->i32", veh)
+    d[#d + 1] = "brk=" .. (okBP and tostring(brokenOff) or "?")
+    local okEL, engLvl = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_ENGINE_DAMAGE_LEVEL", "h->f32", veh)
+    d[#d + 1] = "eLvl=" .. (okEL and tostring(engLvl) or "?")
+    local okBL, bodyLvl = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_BODY_DAMAGE_LEVEL", "h->f32", veh)
+    d[#d + 1] = "bLvl=" .. (okBL and tostring(bodyLvl) or "?")
+    local okPG, pgTot = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PART_RELATIVE_DAMAGE_TOTAL", "h,u32->f32", veh, 0xC647B0E0)
+    d[#d + 1] = "ePg=" .. (okPG and tostring(pgTot) or "?")
+    return table.concat(d, " ")
+end
 local function hullPct(v)
     if type(v) ~= "number" then return "??" end
     local p = math.floor(v * 100.0 + 0.5)
@@ -2347,6 +2373,9 @@ local function tryRepair(index)
     end
     call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
     local okReset, errReset = pcall(vise.native.call, "ENTITY::_RESET_ENTITY_DAMAGE_STATE", "h->", veh)
+    -- comprehensive damage clear: the part-layer repair (SET_VEHICLE_FIXED + the setters below)
+    -- never touched the cover, so also fire _SET_CLEAR_VEHICLE_DAMAGE (signature a guess, logged).
+    local okClear, errClear = pcall(vise.native.call, "VEHICLE::_SET_CLEAR_VEHICLE_DAMAGE", "h->", veh)
     local okDoors, errDoors = pcall(vise.native.call, "VEHICLE::_FORCE_VEHICLE_DOORS_CLOSED", "h->", veh)
     -- zero the deformation layer: scale 0 should snap bent panels back.
     local okScale, errScale = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_DEFORMATION_SCALE", "h,f32->", veh, 0.0)
@@ -2368,10 +2397,11 @@ local function tryRepair(index)
     local okPgE, engPg = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PART_GROUP_DAMAGE", "h,u32->f32", veh, 0xC647B0E0)
     diag[#diag + 1] = okPgB and string.format("body_pg=%s", tostring(bodyPg)) or "body_pg=ERR"
     diag[#diag + 1] = okPgE and string.format("eng_pg=%s", tostring(engPg)) or "eng_pg=ERR"
-    say(string.format("repair: the %s (hull %s) body %s engine %s deform0=%s doors0=[%s]%s - mend fired, verifying, charged %d | doors=%s reset=%s scale=%s parts=[%s] | %s",
+    diag[#diag + 1] = "probes " .. readPartProbes(veh)
+    say(string.format("repair: the %s (hull %s) body %s engine %s deform0=%s doors0=[%s]%s - mend fired, verifying, charged %d | clear=%s doors=%s reset=%s scale=%s parts=[%s] | %s",
         name, hullTag(veh), hullPct(body0), hullPct(engine0), tostring(deform0), table.concat(doors0, ","),
         bodyworkOnly and " (bodywork-only)" or "", price,
-        tostring(okDoors), tostring(okReset), tostring(okScale), table.concat(doorRepairs, " "), table.concat(diag, " ")))
+        tostring(okClear), tostring(okDoors), tostring(okReset), tostring(okScale), table.concat(doorRepairs, " "), table.concat(diag, " ")))
     repairJob = { veh = veh, name = name, price = price, damage0 = damage0, deform0 = deform0, doors0 = doors0, bodyworkOnly = bodyworkOnly, wait = 0.0 }
     notice(string.format("Brian is mending the %s - %s.", name, moneyText(price)), 4)
     openActiveBoatMenu() -- the job's toast brings the verdict a few seconds later
@@ -2602,8 +2632,8 @@ local function tickTelemetry(dt)
     local deform = readDeformation(veh)
     local doors = readBrokenDoors(veh)
     local c = catalogFor(b.model)
-    say(string.format("telemetry: the %s (hull %s) tank %s body %s engine %s deform %s doors[%s] dist %.0fm",
-        c and c.name or "boat", tag, hullPct(petrol), hullPct(body), hullPct(engine), deformText(deform), table.concat(doors, ","), telemetry.dist))
+    say(string.format("telemetry: the %s (hull %s) tank %s body %s engine %s deform %s doors[%s] parts[%s] dist %.0fm",
+        c and c.name or "boat", tag, hullPct(petrol), hullPct(body), hullPct(engine), deformText(deform), table.concat(doors, ","), readPartProbes(veh), telemetry.dist))
 end
 
 -- ---------- prompt + tick ----------

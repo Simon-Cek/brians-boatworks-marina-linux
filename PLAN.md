@@ -292,6 +292,15 @@ panels, the mend fires `_REPAIR_VEHICLE_PART` per broken door (part-index signat
 pcall-wrapped + logged), and the verify job counts a cleared door as a mend. Telemetry logs
 `doors[..]` every sample.
 
+**v0.3.15 — the cover damage is invisible to all three detectors (2026-12-23, v0.3.14 session):**
+a repair ran with `doors0=[]` and `deform0=0` (it only fixed engine health), yet the engine cover
+stayed bent — so the damage lives in the part-damage system, which health, permanent deformation
+and broken-doors never see. The mend now also fires `_SET_CLEAR_VEHICLE_DAMAGE` (a comprehensive
+clear, signature a guess), and a `readPartProbes()` block logs the part-layer signals — broken-off
+part count, body/engine damage levels, engine part-group relative damage total — in the repair log
+AND every telemetry sample, so the next field test shows which signal tracks the cover and can
+drive the indicator + gate next round.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -339,7 +348,7 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.14 (built 2026-12-22/23, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.15 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
 at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters

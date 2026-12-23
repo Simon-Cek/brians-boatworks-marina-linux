@@ -23,7 +23,7 @@ Make sure `vise` is installed and enabled (`~/.local/share/PengVIn/mods/.pengvin
 contains `vise = true`), and that `brians-marina = true` is set there (or rely on this package's
 `mod.toml` `enabled = true`). Start the game: VISE logs
 `staged Luau scripts from .../brians-marina/scripts`, and the script's own
-`brians-marina: v0.3.14 loaded ...` line follows.
+`brians-marina: v0.3.15 loaded ...` line follows.
 
 The script needs `game_ui.luau` in VISE's `scripts/lib` folder for the map icon and menu
 (VISE ships it); without it the script logs that and stays quiet.
