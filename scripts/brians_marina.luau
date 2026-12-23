@@ -201,6 +201,13 @@
 --   (index 5 -> openActiveBoatMenu) is correct and unchanged, so openList now logs which menu
 --   opens (its row words) and which row index is picked, to tell a mis-tap from a highlight
 --   desync in the Luau list menu. Temporary; removed once routing is confirmed.
+-- 0.3.20: cleanup. The temporary aids from the engine-cover hunt are out: the v0.3.19 menu-routing
+--   diagnostic (openList's open/picked logging - routing is confirmed working), the v0.3.18 per-part
+--   damage experiment, and the v0.3.15 readPartProbes() signal sweep (repair log + telemetry). The
+--   cover's collision bend proved invisible to every damage layer this build exposes - health,
+--   permanent deformation, door state, part-group totals, and the per-part raw-damage sweep all
+--   read nothing for it - so it is closed as a cosmetic limitation (PLAN.md). Buy/sell/fleet/recall/
+--   refuel/repair are unchanged and field-verified.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -211,7 +218,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.19"
+local VERSION = "0.3.20"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -1765,27 +1772,13 @@ local function openList(descs: { { text: string, enabled: boolean? } },
         vise.log("brians-marina: the menu needs game_ui.luau from VISE's scripts/lib")
         return false
     end
-    -- v0.3.19 diagnostic: every menu flows through here, so log WHICH menu is opening (its row
-    -- words identify it) and WHICH row index the player actually picks. A mis-routed selection -
-    -- Active boat showing the buy list - becomes visible in vise.log as the open rows + the picked
-    -- row. Temporary; removed once the routing is confirmed.
-    local preview = {}
-    for i, d in ipairs(descs) do preview[#preview + 1] = tostring(d.text) end
-    local previewText = table.concat(preview, " | ")
-    if #previewText > 220 then previewText = string.sub(previewText, 1, 217) .. "..." end
-    say(string.format("menu: open (%d rows): %s", #descs, previewText))
-    local function traced(index: number)
-        local words = descs[index] and tostring(descs[index].text) or "?"
-        say(string.format("menu: picked row %d (%s)", index, words))
-        on_select(index)
-    end
     local rows = gameRows(descs)
     if rows == nil then
         -- No served text in this build: fall back to plain words, which need the missing
         -- VISE::_SET_TEXT_LABEL - the failure will be logged by GameUI.menu.
         rows = descs
     end
-    local ok, err = GameUI.menu(rows, { on_select = traced })
+    local ok, err = GameUI.menu(rows, { on_select = on_select })
     if not ok then say("menu: " .. tostring(err)) end
     return ok
 end
@@ -2269,78 +2262,6 @@ local function bodyworkText(deform, brokenDoors)
     end
     return "ok"
 end
--- Part-layer probe: the engine cover's visual damage is invisible to health, permanent
--- deformation AND broken-doors (v0.3.14 log: doors[] deform 0 yet the cover stayed bent), so it
--- must live in the part-damage system. Probe it - broken-off part count, body/engine damage
--- levels, engine part-group relative damage total. Each call is pcall'd on its own; a wrong
--- signature guess shows up as "?" in the log rather than crashing, and the values tell us which
--- signal actually tracks the cover so the indicator + gate can use it next round.
-local function readPartProbes(veh)
-    local d = {}
-    local okBP, brokenOff = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_NUM_OF_BROKEN_OFF_PARTS", "h->i32", veh)
-    d[#d + 1] = "brk=" .. (okBP and tostring(brokenOff) or "?")
-    local okEL, engLvl = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_ENGINE_DAMAGE_LEVEL", "h->f32", veh)
-    d[#d + 1] = "eLvl=" .. (okEL and tostring(engLvl) or "?")
-    local okBL, bodyLvl = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_BODY_DAMAGE_LEVEL", "h->f32", veh)
-    d[#d + 1] = "bLvl=" .. (okBL and tostring(bodyLvl) or "?")
-    local okPG, pgTot = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PART_RELATIVE_DAMAGE_TOTAL", "h,u32->f32", veh, 0xC647B0E0)
-    d[#d + 1] = "ePg=" .. (okPG and tostring(pgTot) or "?")
-    return table.concat(d, " ")
-end
--- Per-part damage experiment (v0.3.18): the cover's visual damage reads 0 through every
--- GROUP-level signal (health, deformation, door state, part-group damage totals), so this probes
--- the per-part layer the group getters never touch:
---   * _ARE_ALL_VEHICLE_PARTS_INTACT_IN_GROUP - does a group report a not-intact part even when
---     its damage total reads 0? (a boolean detector the totals can't give)
---   * _GET_VEHICLE_PART_RAW_DAMAGE over part indices 0..15 - which individual part carries damage?
--- It then fires the per-part setters (group + individual damage/state reset, signatures guessed)
--- and re-reads, so ONE field test shows whether any per-part signal sees or mends the cover.
--- Every call is pcall'd on its own; a wrong guess logs ERR/? rather than crashing.
-local function partDamageExperiment(veh)
-    local GROUPS = { { "body", 0x7570E9F7 }, { "engine", 0xC647B0E0 }, { "petrol", 0x1A5B72CC } }
-    local SET_GROUPS = { { "body", 0x7570E9F7 }, { "engine", 0xC647B0E0 } } -- cover is bodywork, not fuel
-    local function intact()
-        local out = {}
-        for _, g in ipairs(GROUPS) do
-            local ok, v = pcall(vise.native.call, "VEHICLE::_ARE_ALL_VEHICLE_PARTS_INTACT_IN_GROUP", "h,u32->b", veh, g[2])
-            out[#out + 1] = g[1] .. "=" .. (ok and tostring(v) or "?")
-        end
-        return table.concat(out, " ")
-    end
-    local function sweep()
-        local nz, errs, damaged = {}, 0, {}
-        for i = 0, 15 do
-            local ok, raw = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PART_RAW_DAMAGE", "h,i32->f32", veh, i)
-            if ok and type(raw) == "number" then
-                if raw > 0.0005 then
-                    nz[#nz + 1] = string.format("p%d=%.3f", i, raw)
-                    damaged[#damaged + 1] = i
-                end
-            else
-                errs = errs + 1
-            end
-        end
-        return table.concat(nz, " "), errs, damaged
-    end
-    local beforeIntact = intact()
-    local beforeRaw, beforeErrs, damaged = sweep()
-    local repairs = {}
-    for _, g in ipairs(SET_GROUPS) do
-        local okD = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_PART_GROUP_DAMAGE", "h,u32,f32->", veh, g[2], 0.0)
-        local okS = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_PART_GROUP_DAMAGE_STATE", "h,u32,f32->", veh, g[2], 0.0)
-        repairs[#repairs + 1] = string.format("G%s:d=%s,s=%s", g[1], tostring(okD), tostring(okS))
-    end
-    for _, i in ipairs(damaged) do
-        local okD = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_PART_DAMAGE", "h,i32,f32->", veh, i, 0.0)
-        local okS = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_PART_DAMAGE_STATE", "h,i32,f32->", veh, i, 0.0)
-        repairs[#repairs + 1] = string.format("P%d:d=%s,s=%s", i, tostring(okD), tostring(okS))
-    end
-    local afterIntact = intact()
-    local afterRaw = sweep()
-    return string.format("intact0[%s] raw0[%s]%s repairs[%s] intact1[%s] raw1[%s]",
-        beforeIntact, beforeRaw, beforeErrs > 0 and (" errs=" .. beforeErrs) or "",
-        table.concat(repairs, " "), afterIntact, afterRaw)
-end
 local function hullPct(v)
     if type(v) ~= "number" then return "??" end
     local p = math.floor(v * 100.0 + 0.5)
@@ -2457,11 +2378,6 @@ local function tryRepair(index)
         notice("Brian could not charge your account.", 4)
         return
     end
-    -- v0.3.18: run the per-part experiment on the untouched broken cover BEFORE the mend touches
-    -- anything, so its before/after reads bracket the experiment's own repair (the mend is proven
-    -- a no-op for the cover, but a clean baseline costs nothing).
-    local partExp = partDamageExperiment(veh)
-    say("repair: part experiment | " .. partExp)
     call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
     local okReset, errReset = pcall(vise.native.call, "ENTITY::_RESET_ENTITY_DAMAGE_STATE", "h->", veh)
     -- comprehensive damage clear: the part-layer repair (SET_VEHICLE_FIXED + the setters below)
@@ -2488,7 +2404,6 @@ local function tryRepair(index)
     local okPgE, engPg = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PART_GROUP_DAMAGE", "h,u32->f32", veh, 0xC647B0E0)
     diag[#diag + 1] = okPgB and string.format("body_pg=%s", tostring(bodyPg)) or "body_pg=ERR"
     diag[#diag + 1] = okPgE and string.format("eng_pg=%s", tostring(engPg)) or "eng_pg=ERR"
-    diag[#diag + 1] = "probes " .. readPartProbes(veh)
     say(string.format("repair: the %s (hull %s) body %s engine %s deform0=%s doors0=[%s]%s - mend fired, verifying, charged %d | clear=%s doors=%s reset=%s scale=%s parts=[%s] | %s",
         name, hullTag(veh), hullPct(body0), hullPct(engine0), tostring(deform0), table.concat(doors0, ","),
         bodyworkOnly and " (bodywork-only)" or "", price,
@@ -2730,8 +2645,8 @@ local function tickTelemetry(dt)
     local deform = readDeformation(veh)
     local doors = readBrokenDoors(veh)
     local c = catalogFor(b.model)
-    say(string.format("telemetry: the %s (hull %s) tank %s body %s engine %s deform %s doors[%s] parts[%s] dist %.0fm",
-        c and c.name or "boat", tag, hullPct(petrol), hullPct(body), hullPct(engine), deformText(deform), table.concat(doors, ","), readPartProbes(veh), telemetry.dist))
+    say(string.format("telemetry: the %s (hull %s) tank %s body %s engine %s deform %s doors[%s] dist %.0fm",
+        c and c.name or "boat", tag, hullPct(petrol), hullPct(body), hullPct(engine), deformText(deform), table.concat(doors, ","), telemetry.dist))
 end
 
 -- ---------- prompt + tick ----------

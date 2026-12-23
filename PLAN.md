@@ -357,6 +357,11 @@ the v0.3.18 per-part sweep (log: `raw0[]`/`raw1[]` empty; the group damage sette
 a cosmetic limitation. The player chose to stop pursuing it after extensive iteration; the repair
 service remains as-is and works for all measurable damage.
 
+**v0.3.20 — cleanup (2026-12-23):** the temporary debugging aids from the engine-cover hunt are
+removed: the v0.3.19 menu-routing diagnostic (`openList` open/picked logging), the v0.3.18 per-part
+damage experiment, and the v0.3.15 `readPartProbes()` signal sweep (repair log + telemetry).
+Behaviour is unchanged — buy/sell/fleet/recall/refuel/repair are exactly as field-verified.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
