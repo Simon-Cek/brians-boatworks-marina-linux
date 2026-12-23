@@ -149,6 +149,14 @@
 --   readback - permanent deformation, per-door broken state (0..5), body/engine part-group
 --   damage (0x7570E9F7 / 0xC647B0E0) - so the next log pinpoints what is still wrong and which
 --   native to aim at it.
+-- 0.3.11: collision damage is a second, invisible layer (2026-12-23, v0.3.10 session): the
+--   diagnostics cracked it - shooting the engine dropped eng_pg to 0.849 and the mend fixed it
+--   (deform=0, no broken doors), but a wall crash bent the engine cover while body/engine read
+--   100% - collision damage is mesh deformation, which the health getters never see, so the
+--   health-only gate refused the job ("already in top shape"). Repair now also reads
+--   _GET_VEHICLE_PERMANENT_DEFORMATION, gates on both layers, charges a flat DEFORM_REPAIR_FEE
+--   for deform-only mends, fires _SET_VEHICLE_DEFORMATION_SCALE(0.0) to snap panels back, and
+--   the verify job counts a deform drop as a mend too.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -159,7 +167,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.10"
+local VERSION = "0.3.11"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -199,6 +207,11 @@ local CAPACITY_IS_LITERS = true
 -- A 100%-damaged hull costs this share of its purchase price to mend (damage = the worse of
 -- the body/engine shortfall). Tunable from the telemetry log below.
 local REPAIR_RATE = 0.10
+-- Collision damage is mesh deformation, not health: the field log (2026-12-23, v0.3.10 session)
+-- proved a wall crash leaves the engine cover bent while body/engine read 100% - the health
+-- getters never see it. A deform-only mend charges this flat fee until the raw deformation
+-- value's scale is known from the logs (then it can go proportional like REPAIR_RATE).
+local DEFORM_REPAIR_FEE = 75
 -- Used only while the capacity probe fails: a flat fill-up fee for a full tank, any boat.
 local FULL_TANK_FEE = 250
 -- Telemetry logger: while a boat is out, log her tank %, body/engine % and the distance she
@@ -2167,6 +2180,13 @@ local function readHullHealth(veh)
     end
     return body, engine, petrol
 end
+-- Permanent deformation (the collision-damage layer the health getters miss). The v0.3.10
+-- diagnostic read 0 on a pristine hull; a wall crash is what bends it. Returns nil on error.
+local function readDeformation(veh)
+    local ok, v = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PERMANENT_DEFORMATION", "h->f32", veh)
+    if ok and type(v) == "number" then return v end
+    return nil
+end
 local function hullPct(v)
     if type(v) ~= "number" then return "??" end
     local p = math.floor(v * 100.0 + 0.5)
@@ -2254,11 +2274,16 @@ local function tryRepair(index)
         return
     end
     local body0, engine0 = readHullHealth(veh)
+    local deform0 = readDeformation(veh)
     local damage0, price = repairQuote(b, body0, engine0)
-    if damage0 < 0.005 then
+    -- collision damage is deformation, not health (v0.3.10 log: wall crash left the engine
+    -- cover bent while body/engine read 100%) - gate on both layers.
+    local deformOnly = damage0 < 0.005 and deform0 ~= nil and deform0 > 0.005
+    if damage0 < 0.005 and not deformOnly then
         notice(string.format("The %s is already in top shape - nothing to mend.", name), 4)
         return
     end
+    if deformOnly then price = DEFORM_REPAIR_FEE end
     local cash = getMoney()
     if not cash then
         notice("Brian could not check your account.", 4)
@@ -2274,12 +2299,10 @@ local function tryRepair(index)
     end
     call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
     local okReset, errReset = pcall(vise.native.call, "ENTITY::_RESET_ENTITY_DAMAGE_STATE", "h->", veh)
-    -- field log 2026-12-23 (third session): health numbers mend (96% -> 100%) but the engine
-    -- cover stays visually broken - SET_VEHICLE_FIXED + _RESET_ENTITY_DAMAGE_STATE do not touch
-    -- the visual damage state. _FORCE_VEHICLE_DOORS_CLOSED should close the bonnet (script door
-    -- 4); a diagnostic readback then logs permanent deformation, per-door broken state and the
-    -- body/engine part-group damage so the next log pinpoints what is still wrong.
     local okDoors, errDoors = pcall(vise.native.call, "VEHICLE::_FORCE_VEHICLE_DOORS_CLOSED", "h->", veh)
+    -- zero the deformation layer: scale 0 should snap bent panels back (the v0.3.10 log never
+    -- got here for collision damage because the health-only gate refused the job).
+    local okScale, errScale = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_DEFORMATION_SCALE", "h,f32->", veh, 0.0)
     call("VEHICLE::SET_VEHICLE_BODY_HEALTH", "h,f32->", veh, 1.0)
     call("VEHICLE::SET_VEHICLE_ENGINE_HEALTH", "h,f32->", veh, 1.0)
     local diag = {}
@@ -2295,10 +2318,11 @@ local function tryRepair(index)
     local okPgE, engPg = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PART_GROUP_DAMAGE", "h,u32->f32", veh, 0xC647B0E0)
     diag[#diag + 1] = okPgB and string.format("body_pg=%s", tostring(bodyPg)) or "body_pg=ERR"
     diag[#diag + 1] = okPgE and string.format("eng_pg=%s", tostring(engPg)) or "eng_pg=ERR"
-    say(string.format("repair: the %s (hull %s) body %s engine %s - mend fired, verifying, charged %d | doors_closed=%s reset=%s | %s",
-        name, hullTag(veh), hullPct(body0), hullPct(engine0), price,
-        tostring(okDoors), tostring(okReset), table.concat(diag, " ")))
-    repairJob = { veh = veh, name = name, price = price, damage0 = damage0, wait = 0.0 }
+    say(string.format("repair: the %s (hull %s) body %s engine %s deform0=%s%s - mend fired, verifying, charged %d | doors=%s reset=%s scale=%s | %s",
+        name, hullTag(veh), hullPct(body0), hullPct(engine0), tostring(deform0),
+        deformOnly and " (deform-only)" or "", price,
+        tostring(okDoors), tostring(okReset), tostring(okScale), table.concat(diag, " ")))
+    repairJob = { veh = veh, name = name, price = price, damage0 = damage0, deform0 = deform0, deformOnly = deformOnly, wait = 0.0 }
     notice(string.format("Brian is mending the %s - %s.", name, moneyText(price)), 4)
     openActiveBoatMenu() -- the job's toast brings the verdict a few seconds later
 end
@@ -2307,11 +2331,14 @@ local function openRepairConfirm(index)
     local b, veh, name = outBoatFor(index)
     if not b then return end
     local body, engine = readHullHealth(veh)
+    local deform = readDeformation(veh)
     local damage, price = repairQuote(b, body, engine)
-    if damage < 0.005 then
+    local deformOnly = damage < 0.005 and deform ~= nil and deform > 0.005
+    if damage < 0.005 and not deformOnly then
         notice(string.format("The %s is already in top shape - nothing to mend.", name), 4)
         return
     end
+    if deformOnly then price = DEFORM_REPAIR_FEE end
     openList({
         { text = string.format("Repair the %s for %s?", name, moneyText(price)) },
         { text = "Back" },
@@ -2401,17 +2428,23 @@ local function tickRepairJob(dt)
     end
     local body, engine = readHullHealth(j.veh)
     local damage = math.max(1.0 - (body or 1.0), 1.0 - (engine or 1.0))
-    if damage < j.damage0 - 0.01 then
-        say(string.format("repair: the %s (hull %s) mended - damage %s -> %s after %.1fs, charged %d",
-            j.name, hullTag(j.veh), hullPct(j.damage0), hullPct(damage), j.wait, j.price))
+    local deform = readDeformation(j.veh)
+    -- a mend counts when the health damage fell OR the deformation layer fell (deform-only
+    -- jobs never move the health number, so the deform check is their verdict).
+    local healthBetter = damage < j.damage0 - 0.01
+    local deformBetter = j.deform0 ~= nil and deform ~= nil and deform < j.deform0 - 0.005
+    if healthBetter or deformBetter then
+        say(string.format("repair: the %s (hull %s) mended - damage %s -> %s, deform %s -> %s after %.1fs, charged %d",
+            j.name, hullTag(j.veh), hullPct(j.damage0), hullPct(damage),
+            tostring(j.deform0), tostring(deform), j.wait, j.price))
         notice(string.format("The %s is mended - Brian charged %s.", j.name, moneyText(j.price)), 5)
         repairJob = nil
         return
     end
     if j.wait >= SERVICE_VERIFY_TIMEOUT then
         credit(j.price)
-        say(string.format("repair: the %s never mended (damage still %s after %.0fs) - refund of %d issued",
-            j.name, hullPct(damage), j.wait, j.price))
+        say(string.format("repair: the %s never mended (damage still %s, deform still %s after %.0fs) - refund of %d issued",
+            j.name, hullPct(damage), tostring(deform), j.wait, j.price))
         notice("Brian's tools slipped - she did not mend, and you were not charged.", 6)
         repairJob = nil
     end
