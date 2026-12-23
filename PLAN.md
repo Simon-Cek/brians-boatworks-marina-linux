@@ -309,6 +309,20 @@ bodywork service. A bodywork-only job verifies by "the boat survived" (the cover
 mend are both invisible to every detector, so there is no improvement to measure) instead of the
 improvement check that would always refund it.
 
+**v0.3.17 — repair-as-rebuild (REVERTED, 2026-12-23):** a repair respawned a fresh hull instead of
+mending the old one. Rejected on two counts: it *replaced* the boat rather than repairing it (the
+old hull was sent away), and it was buggy — the find phase latched onto a *damaged* hull, so the
+"rebuilt" boat came back at engine 99% (health never reset). Backed out; the in-place mend returns.
+
+**v0.3.18 — the per-part damage experiment (2026-12-23):** the cover's damage reads 0 through every
+*group*-level signal (health, deformation, door state, part-group damage totals), so a repair now
+also probes the *per-part* layer the group getters never touch: `_ARE_ALL_VEHICLE_PARTS_INTACT_IN_GROUP`
+(a boolean detector per group) and a `_GET_VEHICLE_PART_RAW_DAMAGE` sweep over part indices 0..15,
+then fires the per-part setters (`_SET_VEHICLE_PART_GROUP_DAMAGE[_STATE]`, `_SET_VEHICLE_PART_DAMAGE[_STATE]`,
+signatures guessed) and re-reads. One field test shows whether any per-part signal sees or mends the
+cover; every call is pcall'd and logged (ERR/? on a wrong guess). If nothing moves, the cover is a
+genuine limitation of this build and we say so.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -356,7 +370,7 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.16 (built 2026-12-22/23, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.18 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
 at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters

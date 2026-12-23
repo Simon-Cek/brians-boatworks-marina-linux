@@ -186,6 +186,15 @@
 --   bodywork service. A bodywork-only job verifies by "the boat survived" (the cover's damage and
 --   its mend are both invisible to every detector, so there is no improvement to measure) instead
 --   of the improvement check that would always refund it.
+-- 0.3.17 (reverted): a repair-as-rebuild that respawned a fresh hull - rejected: it replaced the
+--   boat instead of mending it, and the find phase latched onto a damaged hull (health stayed 99%).
+--   Backed out; the in-place mend returns, plus the per-part experiment below.
+-- 0.3.18: the per-part damage experiment. The cover's damage reads 0 through every GROUP-level
+--   signal, so a repair now also probes the per-part layer the group getters never touch -
+--   _ARE_ALL_VEHICLE_PARTS_INTACT_IN_GROUP (a boolean detector) and a _GET_VEHICLE_PART_RAW_DAMAGE
+--   sweep over part indices 0..15 - then fires the per-part setters (group + individual damage/state
+--   reset, signatures guessed) and re-reads. One field test shows whether any per-part signal sees
+--   or mends the cover; every call is pcall'd and logged (ERR/? on a wrong guess, not a crash).
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -196,7 +205,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.16"
+local VERSION = "0.3.18"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2258,6 +2267,60 @@ local function readPartProbes(veh)
     d[#d + 1] = "ePg=" .. (okPG and tostring(pgTot) or "?")
     return table.concat(d, " ")
 end
+-- Per-part damage experiment (v0.3.18): the cover's visual damage reads 0 through every
+-- GROUP-level signal (health, deformation, door state, part-group damage totals), so this probes
+-- the per-part layer the group getters never touch:
+--   * _ARE_ALL_VEHICLE_PARTS_INTACT_IN_GROUP - does a group report a not-intact part even when
+--     its damage total reads 0? (a boolean detector the totals can't give)
+--   * _GET_VEHICLE_PART_RAW_DAMAGE over part indices 0..15 - which individual part carries damage?
+-- It then fires the per-part setters (group + individual damage/state reset, signatures guessed)
+-- and re-reads, so ONE field test shows whether any per-part signal sees or mends the cover.
+-- Every call is pcall'd on its own; a wrong guess logs ERR/? rather than crashing.
+local function partDamageExperiment(veh)
+    local GROUPS = { { "body", 0x7570E9F7 }, { "engine", 0xC647B0E0 }, { "petrol", 0x1A5B72CC } }
+    local SET_GROUPS = { { "body", 0x7570E9F7 }, { "engine", 0xC647B0E0 } } -- cover is bodywork, not fuel
+    local function intact()
+        local out = {}
+        for _, g in ipairs(GROUPS) do
+            local ok, v = pcall(vise.native.call, "VEHICLE::_ARE_ALL_VEHICLE_PARTS_INTACT_IN_GROUP", "h,u32->b", veh, g[2])
+            out[#out + 1] = g[1] .. "=" .. (ok and tostring(v) or "?")
+        end
+        return table.concat(out, " ")
+    end
+    local function sweep()
+        local nz, errs, damaged = {}, 0, {}
+        for i = 0, 15 do
+            local ok, raw = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PART_RAW_DAMAGE", "h,i32->f32", veh, i)
+            if ok and type(raw) == "number" then
+                if raw > 0.0005 then
+                    nz[#nz + 1] = string.format("p%d=%.3f", i, raw)
+                    damaged[#damaged + 1] = i
+                end
+            else
+                errs = errs + 1
+            end
+        end
+        return table.concat(nz, " "), errs, damaged
+    end
+    local beforeIntact = intact()
+    local beforeRaw, beforeErrs, damaged = sweep()
+    local repairs = {}
+    for _, g in ipairs(SET_GROUPS) do
+        local okD = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_PART_GROUP_DAMAGE", "h,u32,f32->", veh, g[2], 0.0)
+        local okS = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_PART_GROUP_DAMAGE_STATE", "h,u32,f32->", veh, g[2], 0.0)
+        repairs[#repairs + 1] = string.format("G%s:d=%s,s=%s", g[1], tostring(okD), tostring(okS))
+    end
+    for _, i in ipairs(damaged) do
+        local okD = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_PART_DAMAGE", "h,i32,f32->", veh, i, 0.0)
+        local okS = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_PART_DAMAGE_STATE", "h,i32,f32->", veh, i, 0.0)
+        repairs[#repairs + 1] = string.format("P%d:d=%s,s=%s", i, tostring(okD), tostring(okS))
+    end
+    local afterIntact = intact()
+    local afterRaw = sweep()
+    return string.format("intact0[%s] raw0[%s]%s repairs[%s] intact1[%s] raw1[%s]",
+        beforeIntact, beforeRaw, beforeErrs > 0 and (" errs=" .. beforeErrs) or "",
+        table.concat(repairs, " "), afterIntact, afterRaw)
+end
 local function hullPct(v)
     if type(v) ~= "number" then return "??" end
     local p = math.floor(v * 100.0 + 0.5)
@@ -2374,6 +2437,11 @@ local function tryRepair(index)
         notice("Brian could not charge your account.", 4)
         return
     end
+    -- v0.3.18: run the per-part experiment on the untouched broken cover BEFORE the mend touches
+    -- anything, so its before/after reads bracket the experiment's own repair (the mend is proven
+    -- a no-op for the cover, but a clean baseline costs nothing).
+    local partExp = partDamageExperiment(veh)
+    say("repair: part experiment | " .. partExp)
     call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
     local okReset, errReset = pcall(vise.native.call, "ENTITY::_RESET_ENTITY_DAMAGE_STATE", "h->", veh)
     -- comprehensive damage clear: the part-layer repair (SET_VEHICLE_FIXED + the setters below)
