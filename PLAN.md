@@ -373,6 +373,12 @@ other vitals (100% clean, falling with permanent deformation; the old "ok"/"bent
 gone — a boat never flags a broken door, so that branch was dead). A recall raises a single toast
 ("Brian is bringing out the X..."); the landing confirmation is dropped.
 
+**v0.3.23 — hotfix: E-prompt menu opens again (2026-12-23):** the v0.3.21 redesign made `openRoot`
+call `outBoatIndex()`, but that helper is defined further down the file — in Luau a name that is not
+a local at the call site resolves to a nil global, so `openRoot` crashed (`attempt to call a nil
+value`) before `openList` could draw anything, and the menu never appeared. `outBoatIndex` is now
+forward-declared next to `openActiveBoatMenu` (the pattern already used for it) and assigned below.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions

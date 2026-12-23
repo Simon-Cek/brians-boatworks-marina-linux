@@ -218,6 +218,12 @@
 --   states are gone; a boat never flags a broken door, so that branch was dead). A recall now
 --   raises a single toast, "Brian is bringing out the X..."; the landing confirmation ("right next
 --   to you") is dropped - you can see her surface.
+-- 0.3.23: hotfix - the E-prompt menu would not open (field report + log: "on_press failed:
+--   brians_marina.luau:2195: attempt to call a nil value", right after "menu: opened at the hoist").
+--   The v0.3.21 redesign made openRoot call outBoatIndex(), but that function is defined further
+--   down the file; in Luau a name that is not a local at the call site resolves to a nil global, so
+--   openRoot crashed before openList could draw anything. outBoatIndex is now forward-declared
+--   beside openActiveBoatMenu (the same pattern already used for it) and assigned below.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -228,7 +234,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.22"
+local VERSION = "0.3.23"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2179,8 +2185,10 @@ local function openResprayMenu()
     end)
 end
 
--- The Active boat services menu lives below openRoot; forward-declared so the root menu can open it.
+-- openActiveBoatMenu and outBoatIndex are defined further down but openRoot calls both, so they
+-- are forward-declared here - a `local function` defined later is a nil global from up in openRoot.
 local openActiveBoatMenu
+local outBoatIndex
 
 local function openRoot()
     say("menu: opened at the hoist")
@@ -2294,7 +2302,7 @@ local function deformText(v)
     return string.format("%.2f", v)
 end
 -- The one boat out on the water (the marina keeps only one), or nil.
-local function outBoatIndex()
+outBoatIndex = function()
     for i, b in ipairs(fleet) do
         if b.state == "a" and b.veh and entityExists(b.veh) then
             return i
