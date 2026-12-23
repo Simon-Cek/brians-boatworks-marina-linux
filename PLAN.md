@@ -281,6 +281,7 @@ verify job counts a deform drop as a mend too.
 menu's header line now ends in "- bodywork ok" or the raw deformation value when the hull is
 bent, and every telemetry line logs the raw deform value too — free calibration data for the
 unknown scale, so it can later become a proper percentage and a proportional repair price.
+v0.3.13 reordered that header at the player's request: boat name - bodywork - engine - hull - tank.
 
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
@@ -329,7 +330,7 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.12 (built 2026-12-22/23, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.13 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
 at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters

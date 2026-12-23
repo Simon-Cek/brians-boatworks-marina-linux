@@ -161,6 +161,8 @@
 --   header line now ends in "- bodywork ok" or the raw deformation value when the hull is bent
 --   (the scale is still unknown - the telemetry lines log it every 10 s so it can be calibrated
 --   into a proper percentage / proportional price later).
+-- 0.3.13: the Active boat header reordered at the player's request: boat name - bodywork -
+--   engine - hull - tank.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -171,7 +173,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.12"
+local VERSION = "0.3.13"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2506,8 +2508,8 @@ openActiveBoatMenu = function()
     local body, engine, petrol = readHullHealth(b.veh)
     local deform = readDeformation(b.veh)
     openList({
-        { text = string.format("The %s - hull %s - engine %s - tank %s - bodywork %s",
-            name, hullPct(body), hullPct(engine), hullPct(petrol), deformText(deform)) },
+        { text = string.format("The %s - bodywork %s - engine %s - hull %s - tank %s",
+            name, deformText(deform), hullPct(engine), hullPct(body), hullPct(petrol)) },
         { text = "Repair" },
         { text = "Refuel" },
         { text = "Back" },
