@@ -323,6 +323,13 @@ signatures guessed) and re-reads. One field test shows whether any per-part sign
 cover; every call is pcall'd and logged (ERR/? on a wrong guess). If nothing moves, the cover is a
 genuine limitation of this build and we say so.
 
+**v0.3.19 — menu-routing diagnostic (2026-12-23):** field report — tapping *Active boat* showed a
+list of boats the player does not own, which is exactly the **buy** menu's content (catalog minus
+owned hulls), not what `openActiveBoatMenu` can render (one status line + Repair/Refuel/Back). The
+routing (`index 5 -> openActiveBoatMenu`) is correct and unchanged since v0.3.16, so `openList` now
+logs which menu opens (its row words) and which row index is picked. One session separates a mis-tap
+from a highlight desync in the Luau list menu. Temporary; removed once routing is confirmed.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -370,7 +377,7 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.18 (built 2026-12-22/23, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.19 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
 at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters

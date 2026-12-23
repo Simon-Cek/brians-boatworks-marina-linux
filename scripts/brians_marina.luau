@@ -195,6 +195,12 @@
 --   sweep over part indices 0..15 - then fires the per-part setters (group + individual damage/state
 --   reset, signatures guessed) and re-reads. One field test shows whether any per-part signal sees
 --   or mends the cover; every call is pcall'd and logged (ERR/? on a wrong guess, not a crash).
+-- 0.3.19: menu-routing diagnostic. Field report: tapping Active boat showed a list of boats the
+--   player does not own - which is exactly the BUY menu's content (catalog minus owned hulls), not
+--   what openActiveBoatMenu can render (one status line + Repair/Refuel/Back). The routing code
+--   (index 5 -> openActiveBoatMenu) is correct and unchanged, so openList now logs which menu
+--   opens (its row words) and which row index is picked, to tell a mis-tap from a highlight
+--   desync in the Luau list menu. Temporary; removed once routing is confirmed.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -205,7 +211,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.18"
+local VERSION = "0.3.19"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -1759,13 +1765,27 @@ local function openList(descs: { { text: string, enabled: boolean? } },
         vise.log("brians-marina: the menu needs game_ui.luau from VISE's scripts/lib")
         return false
     end
+    -- v0.3.19 diagnostic: every menu flows through here, so log WHICH menu is opening (its row
+    -- words identify it) and WHICH row index the player actually picks. A mis-routed selection -
+    -- Active boat showing the buy list - becomes visible in vise.log as the open rows + the picked
+    -- row. Temporary; removed once the routing is confirmed.
+    local preview = {}
+    for i, d in ipairs(descs) do preview[#preview + 1] = tostring(d.text) end
+    local previewText = table.concat(preview, " | ")
+    if #previewText > 220 then previewText = string.sub(previewText, 1, 217) .. "..." end
+    say(string.format("menu: open (%d rows): %s", #descs, previewText))
+    local function traced(index: number)
+        local words = descs[index] and tostring(descs[index].text) or "?"
+        say(string.format("menu: picked row %d (%s)", index, words))
+        on_select(index)
+    end
     local rows = gameRows(descs)
     if rows == nil then
         -- No served text in this build: fall back to plain words, which need the missing
         -- VISE::_SET_TEXT_LABEL - the failure will be logged by GameUI.menu.
         rows = descs
     end
-    local ok, err = GameUI.menu(rows, { on_select = on_select })
+    local ok, err = GameUI.menu(rows, { on_select = traced })
     if not ok then say("menu: " .. tostring(err)) end
     return ok
 end
