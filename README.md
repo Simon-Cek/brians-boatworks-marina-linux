@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.3.7 loaded ...`.
+`brians-marina: v0.3.8 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -111,9 +111,11 @@ can be recalled again.
   `SET_VEHICLE_FIXED` + the two health setters (this build reports vehicle health as normalized
   0.0–1.0 floats).
   **Refuel** costs the gallons she is short × $4.29 — the game's own Key Lento pump price —
-  with the gallons coming from `_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL` (capacity + level
-  summed over her tanks; until that probe is field-verified a flat `FULL_TANK_FEE` stands in,
-  and its raw numbers are logged). A `LOG_TELEMETRY` logger writes tank/body/engine + distance
+  with the fuel fraction read from `_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL` (level/capacity
+  summed over her tanks; the old `GET_VEHICLE_PETROL_TANK_HEALTH` is tank *damage*, not level,
+  and read 100% on a half-empty tank) and the fill fired through `_SET_PETROL_LEVEL_FRACTION`;
+  until the probe is field-verified a flat `FULL_TANK_FEE` stands in, and its raw numbers are
+  logged. A `LOG_TELEMETRY` logger writes tank/body/engine + entity health + distance
   to `vise.log` every 10 s while a boat is out, so the prices can be tuned from real play.
 - **Store** verifies the hull is really gone: the game never deletes a *mission entity*
   (the same marking that keeps your boat from despawning), so a hull that survives the

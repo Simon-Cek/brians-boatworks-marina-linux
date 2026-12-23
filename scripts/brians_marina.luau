@@ -127,6 +127,15 @@
 --   the verdict toast, no improvement = the refund, and a hull that slips away mid-service is
 --   refunded too. (The same field log: damage is real - body/engine fell while driving - but
 --   the tank never left 100% over 123 m, so fuel burn still needs longer drives to measure.)
+-- 0.3.8: the fuel reads were the wrong native entirely (2026-12-23, second field log): a
+--   half-empty tank read 100% and refuel said "already full" because GET_VEHICLE_PETROL_TANK_HEALTH
+--   returns the tank's damage/health (1.0 = undamaged), not its fuel level. The fill setter had
+--   the same confusion - SET_VEHICLE_PETROL_TANK_HEALTH mends the tank, it does not add fuel.
+--   Now the fuel fraction comes from _GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL (level/capacity over
+--   all CFuelTank entries) and the fill fires _SET_PETROL_LEVEL_FRACTION(1.0). Telemetry also
+--   logs entity health/max as a diagnostic while the body/engine 100%-despite-damage mystery
+--   is still open (the getters worked in the first log - body 87% - so the second session's
+--   damage may have landed on a part group the boat getters do not cover).
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -137,7 +146,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.7"
+local VERSION = "0.3.8"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2120,10 +2129,28 @@ end
 -- normalized [0.0..1.0] floats (VISE's own vehicle_helpers.luau reads them this way). Each
 -- action keeps its own function + confirmation: the price is shown before any money moves,
 -- and both charge through spend() with a refund if the work does not take (tryBuy's pattern).
+-- Hull vitals: body + engine health (normalized 0-1) and the true fuel fraction. The old
+-- GET_VEHICLE_PETROL_TANK_HEALTH returns the tank's damage/health, not its fuel level - a
+-- half-empty but undamaged tank reads 100% (field log 2026-12-23: "already full" with a
+-- visibly half-empty tank). _GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL sums every CFuelTank
+-- entry on CVehicleECS_C12; level/capacity is the real 0-1 fuel fraction.
 local function readHullHealth(veh)
     local body = call("VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
     local engine = call("VEHICLE::GET_VEHICLE_ENGINE_HEALTH", "h->f32", veh)
-    local petrol = call("VEHICLE::GET_VEHICLE_PETROL_TANK_HEALTH", "h->f32", veh)
+    local petrol = nil
+    local capBuf = buffer.create(4)
+    local lvlBuf = buffer.create(4)
+    local ok = pcall(vise.native.call,
+        "VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL", "h,buf,buf->", veh, capBuf, lvlBuf)
+    if ok then
+        local cap = buffer.readf32(capBuf, 0)
+        local lvl = buffer.readf32(lvlBuf, 0)
+        if type(cap) == "number" and type(lvl) == "number" and cap > 0.0 then
+            local frac = lvl / cap
+            if frac < 0.0 then frac = 0.0 elseif frac > 1.0 then frac = 1.0 end
+            petrol = frac
+        end
+    end
     return body, engine, petrol
 end
 local function hullPct(v)
@@ -2178,8 +2205,9 @@ local function capacityToGallons(units)
 end
 -- What a fill-up costs right now: the gallons she is short × the Key Lento pump price.
 -- Returns price, detail text, and the probe's raw numbers for the log; falls back to the
--- flat full-tank fee while the probe cannot be trusted.
-local function refuelQuote(veh, tankHealth)
+-- flat full-tank fee while the probe cannot be trusted. fuelFrac is the 0-1 fuel fraction
+-- from readHullHealth (nil when the probe failed there too).
+local function refuelQuote(veh, fuelFrac)
     local cap, lvl, err = probeFuelCapacity(veh)
     if cap then
         local gallons = capacityToGallons(cap - lvl)
@@ -2187,7 +2215,7 @@ local function refuelQuote(veh, tankHealth)
         return math.floor(gallons * FUEL_PRICE_PER_GALLON + 0.5),
             string.format("%.1f gal at $%.2f/gal", gallons, FUEL_PRICE_PER_GALLON), cap, lvl, nil
     end
-    return math.floor((1.0 - (tankHealth or 0.0)) * FULL_TANK_FEE + 0.5),
+    return math.floor((1.0 - (fuelFrac or 0.0)) * FULL_TANK_FEE + 0.5),
         "flat full-tank fee", nil, nil, tostring(err)
 end
 -- Repair price: the worse of body/engine shortfall × purchase price × REPAIR_RATE.
@@ -2275,7 +2303,7 @@ local function tryRefuel(index)
         return
     end
     if cap then
-        say(string.format("refuel probe: the %s (hull %s) capacity=%s level=%s tank_health=%s - quoting %s (%s)",
+        say(string.format("refuel probe: the %s (hull %s) capacity=%s level=%s frac=%s - quoting %s (%s)",
             name, hullTag(veh), tostring(cap), tostring(lvl), hullPct(petrol0), moneyText(price), detail))
     else
         say(string.format("refuel: the %s (hull %s) capacity probe failed (%s) - flat fee %s",
@@ -2295,7 +2323,7 @@ local function tryRefuel(index)
         notice("Brian could not charge your account.", 4)
         return
     end
-    call("VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH", "h,f32->", veh, 1.0)
+    call("VEHICLE::_SET_PETROL_LEVEL_FRACTION", "h,f32->", veh, 1.0)
     say(string.format("refuel: the %s (hull %s) tank %s - fill fired, verifying, charged %d (%s)",
         name, hullTag(veh), hullPct(petrol0), price, detail))
     refuelJob = { veh = veh, name = name, price = price, wait = 0.0 }
@@ -2448,9 +2476,17 @@ local function tickTelemetry(dt)
         telemetry.x, telemetry.y, telemetry.z = x, y, z
     end
     local body, engine, petrol = readHullHealth(veh)
+    -- diagnostic while the body/engine 100%-despite-damage mystery is open: entity-level
+    -- health/max tells us whether damage lands at all when the boat getters miss it
+    local okEH, entH = pcall(vise.native.call, "ENTITY::GET_ENTITY_HEALTH", "h->f32", veh)
+    local okEM, entM = pcall(vise.native.call, "ENTITY::GET_ENTITY_MAX_HEALTH", "h->f32", veh)
+    local entTxt = "n/a"
+    if okEH and okEM and type(entH) == "number" and type(entM) == "number" and entM > 0 then
+        entTxt = string.format("%.0f/%.0f", entH, entM)
+    end
     local c = catalogFor(b.model)
-    say(string.format("telemetry: the %s (hull %s) tank %s body %s engine %s dist %.0fm",
-        c and c.name or "boat", tag, hullPct(petrol), hullPct(body), hullPct(engine), telemetry.dist))
+    say(string.format("telemetry: the %s (hull %s) tank %s body %s engine %s ent %s dist %.0fm",
+        c and c.name or "boat", tag, hullPct(petrol), hullPct(body), hullPct(engine), entTxt, telemetry.dist))
 end
 
 -- ---------- prompt + tick ----------

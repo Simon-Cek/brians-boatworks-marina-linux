@@ -242,6 +242,16 @@ improvement = the verdict toast, no improvement = the refund, a hull lost mid-se
 refund too. The same field log also proved damage is real (body/engine fell while driving)
 but the tank never left 100% over 123 m — fuel burn still needs longer drives to measure.
 
+**v0.3.8 — the fuel reads were the wrong native (2026-12-23, second field log):** a half-empty
+tank read 100% and refuel said "already full" because `GET_VEHICLE_PETROL_TANK_HEALTH` returns
+the tank's *damage/health* (1.0 = undamaged), not its fuel level; the fill setter
+(`SET_VEHICLE_PETROL_TANK_HEALTH`) had the same confusion — it mends the tank, it does not add
+fuel. The fraction now comes from `_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL` (level/capacity) and
+the fill fires `_SET_PETROL_LEVEL_FRACTION(1.0)`. Telemetry also logs entity health/max as a
+diagnostic while the body/engine 100%-despite-damage question is open (the getters worked in the
+first log — body 87% — so the second session's damage may have landed on a part group they
+don't cover).
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -289,12 +299,16 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.7 (built 2026-12-22/23, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.8 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
 at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters
-land through the game's ECS queue) with refunds only when the hull truly never improves. A
-telemetry logger feeds vise.log so both prices can be tuned from real play.
+land through the game's ECS queue) with refunds only when the hull truly never improves;
+v0.3.8 fixed the fuel reads — `GET_VEHICLE_PETROL_TANK_HEALTH` is tank *damage* (always ~1.0
+when undamaged), not fuel *level*, so a half-empty tank read 100% and refuel never fired; the
+fraction now comes from `_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL` and the fill fires
+`_SET_PETROL_LEVEL_FRACTION`. Telemetry also logs entity health as a diagnostic while the
+body/engine 100%-despite-damage question is open.
 
 Next candidates (the user's
 call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
