@@ -254,6 +254,12 @@
 --   refund goes back to the account the charge came from (the job records it, so flipping the
 --   choice mid-verify can't misroute a refund). The original mod's BuckMe registration prices
 --   were bank-side; this makes that choice the player's.
+-- 0.3.30: the Cash/BuckMe choice moves to the point of sale. Tapping a boat in the buy list now
+--   opens an account picker - one row per account with its balance, and whichever cannot cover
+--   the price is greyed out (the list menu blocks A on it) - instead of buying blind. Selling
+--   opens the same picker for where the income lands (both accounts always offered; selling needs
+--   no balance). The picked account is saved, so the root "Pay with:" row (which repairs/refuels
+--   still use as their default) follows it. tryBuy's own affordability check still guards the charge.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -264,7 +270,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.29"
+local VERSION = "0.3.30"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -1666,6 +1672,10 @@ local function tryBuy(boat)
         boat.name, moneyText(boat.price)), 6)
 end
 
+-- Forward declaration: tapping a boat in the buy list opens the account picker (defined after
+-- openBuyMenu); its Back returns to the catalog page. Same pattern as outBoatIndex above.
+local openBuyPayMenu
+
 local function openBuyMenu(page)
     page = page or 1
     -- Only hulls Brian does not already have in your fleet: one ownership per model, and a sold
@@ -1691,14 +1701,48 @@ local function openBuyMenu(page)
     local boatRows = last - first + 1 -- the nav rows sit right after the boat rows
     openList(descs, function(index: number)
         if index <= boatRows then
-            -- Tap buys right away - no confirm step. The row already shows the price, and
-            -- tryBuy's own guards (already owned, fleet full, not enough cash) still apply.
+            -- Tap opens the account picker (Cash / BuckMe) instead of buying blind: the picker
+            -- shows each balance and disables whichever account cannot cover the price.
             local boat = list[first + index - 1]
-            tryBuy(boat)
+            openBuyPayMenu(boat, page)
         elseif index == boatRows + 1 and page > 1 then
             openBuyMenu(page - 1)
         elseif index == boatRows + 2 and last < #list then
             openBuyMenu(page + 1)
+        end
+    end)
+end
+
+-- The account picker shown after tapping a boat in the buy list: one row per account with its
+-- balance, and whichever cannot cover the price is disabled. Tapping an enabled row makes that
+-- account the payment method (saved) and buys right away. Selling/buying both keep their own
+-- guards in tryBuy, so a stale balance still cannot misfire.
+openBuyPayMenu = function(boat, page)
+    local w = readBalance(WALLET_PATHSET)
+    local b = readBalance(BANK_PATHSET)
+    local cashOk = (w ~= nil) and (w >= boat.price)
+    local buckOk = (b ~= nil) and (b >= boat.price)
+    local descs = {
+        { text = string.format("Pay with Cash - you have %s", w and moneyText(w) or "unknown"), enabled = cashOk },
+        { text = string.format("Pay with BuckMe - you have %s", b and moneyText(b) or "unknown"), enabled = buckOk },
+        { text = "Back" },
+    }
+    if not cashOk and not buckOk then
+        notice(string.format("You cannot afford the %s (%s) with either account.", boat.name, moneyText(boat.price)), 5)
+    end
+    -- A greyed row never reaches here (the list menu blocks A on it), and tryBuy re-checks the
+    -- balance, so each enabled row just makes that account the method and buys.
+    openList(descs, function(sel: number)
+        if sel == 1 then
+            payMethod = PAY_CASH
+            savePayMethod()
+            tryBuy(boat)
+        elseif sel == 2 then
+            payMethod = PAY_BUCKME
+            savePayMethod()
+            tryBuy(boat)
+        else
+            openBuyMenu(page)
         end
     end)
 end
@@ -1761,6 +1805,10 @@ local function trySell(index)
     notice(string.format("Sold the %s for %s. Thanks for the business!", name, moneyText(cash)), 6)
 end
 
+-- Forward declaration: tapping a boat in the sell list opens the income picker (defined after
+-- openSellMenu); its Back returns here.
+local openSellPayMenu
+
 local function openSellMenu()
     reconcileFleet() -- truthful states first (a destroyed boat becomes sellable storage)
     local sellable = {}
@@ -1782,10 +1830,35 @@ local function openSellMenu()
     openList(descs, function(index: number)
         if index > #sellable then return end -- the empty-fleet message: nothing to sell
         local fi = sellable[index]
-        -- Tap sells right away - no confirm step. The row already shows the resale price, and
-        -- trySell's own guards (stored, not mid-delete) still apply.
+        -- Tap opens the picker for where the income lands (Cash / BuckMe). The row already shows
+        -- the resale price; trySell's own guards (stored, not mid-delete) still apply.
         if not fleet[fi] then openSellMenu() return end
-        trySell(fi)
+        openSellPayMenu(fi)
+    end)
+end
+
+-- The picker shown after tapping a boat in the sell list: where Brian's payment lands. Selling
+-- needs no balance, so both accounts are always offered; the choice is saved and the sale fires.
+openSellPayMenu = function(fi)
+    local b = fleet[fi]
+    if not b then openSellMenu() return end
+    local descs = {
+        { text = "Get paid in Cash" },
+        { text = "Get paid in BuckMe" },
+        { text = "Back" },
+    }
+    openList(descs, function(sel: number)
+        if sel == 1 then
+            payMethod = PAY_CASH
+            savePayMethod()
+            trySell(fi)
+        elseif sel == 2 then
+            payMethod = PAY_BUCKME
+            savePayMethod()
+            trySell(fi)
+        else
+            openSellMenu()
+        end
     end)
 end
 

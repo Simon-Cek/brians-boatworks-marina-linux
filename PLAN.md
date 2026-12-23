@@ -417,6 +417,13 @@ the charge came from (the job records `paidFrom`, so flipping mid-verify can't m
 This closes the original's BuckMe-registration-price gap — the original charged bank-side; now the
 player chooses.
 
+**v0.3.30 — the choice moves to the point of sale (2026-12-23):** tapping a boat in the buy list now
+opens an account picker instead of buying blind — one row per account showing its balance, and
+whichever cannot cover the price is **greyed out** (the list menu blocks A on a greyed row, and
+tryBuy re-checks the balance anyway). Selling opens the same picker for where the income lands (both
+accounts always offered — selling needs no balance). The picked account is saved, so the root "Pay
+with:" row — which repairs/refuels still use as their default — follows it.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions

@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.3.29 loaded ...`.
+`brians-marina: v0.3.30 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -66,15 +66,17 @@ See `pengvin/brians-marina/README.md` for the details.
      recalls a stored hull to the water at your **saved spot** (see Known limits), **(store)**
      puts the out one away. Only **one boat is out at a time** — recalling a new one puts the
      current one away first, and Brian refuses if you are still aboard her.
-   - **Buy a boat** — browse the 28-boat catalog (paginated) and buy from the account you have
-     selected. The list only shows hulls you do **not** own yet — one of each model — so a sold
-     boat walks back onto it.
-   - **Sell a boat** — sell a *stored* boat for **45%** of what it cost; the income lands in the
-     selected account.
+   - **Buy a boat** — browse the 28-boat catalog (paginated). Tapping a boat opens the account
+     picker — **Cash** / **BuckMe**, each showing your balance, with whichever you cannot afford
+     **greyed out** — and buys from the one you tap. The list only shows hulls you do **not** own
+     yet — one of each model — so a sold boat walks back onto it.
+   - **Sell a boat** — sell a *stored* boat for **45%** of what it cost. Tapping a boat asks where
+     the income lands — **Cash** or **BuckMe** (both always offered; selling needs no balance).
    - **Respray** — **Paint a boat** in one of 61 colours or change its **finish** (gloss,
      metallic, matte metallic — free, like the original's shop).
-   - **Pay with: Cash / BuckMe** — the account Brian charges and pays. One tap flips it and the
-     choice is remembered; buys, sells, repairs, refuels and their refunds all follow it.
+   - **Pay with: Cash / BuckMe** — the account Brian charges for **repairs and refuels** (they
+     have no picker of their own). One tap flips it and the choice is remembered; the buy/sell
+     pickers update it too, and a service refund always goes back to the account it was charged from.
    - **About** — version and credits.
 3. A recalled hull lands afloat at your saved water spot; board it and drive/sail off.
 
@@ -95,8 +97,9 @@ can be recalled again.
   entity.
 - **Money** uses `VISE::_ADD_CASH` against the game's two currency pathsets — the wallet
   (pocket cash) and the **BuckMe** bank account — the same cash path the wardrobe/bank mods
-  use. The menu's **Pay with** row picks which account Brian charges (buys, repairs, refuels)
-  and pays into (sales); a service refund goes back to the account the charge came from.
+  use. Buying opens a picker that shows each balance and **greys out the account you cannot
+  afford**; selling asks where the income lands; repairs/refuels charge the account set by the
+  root **Pay with** row. A service refund always goes back to the account the charge came from.
   (`PED::SET_PED_MONEY` reads a separate carried-cash field that stays 0 in this build.)
 - **Respray/paint** uses the game's equipment/mod-item system (the original's approach),
   not vehicle presets: each of 61 named swatches is six item hashes fitted to the boat's
@@ -112,8 +115,9 @@ can be recalled again.
   the original type items go back on and the record rolls back. Finishes are stored per boat
   and re-applied on recall.
 - **Repair & refuel** live under one **Active boat** menu item, and both charge money through
-  the wallet — then verify over the following seconds (the health/fuel setters land through the
-  game's ECS queue, not instantly), with a refund if the hull never improves. **Repair** costs
+  the account set by the root **Pay with** row — then verify over the following seconds (the
+  health/fuel setters land through the game's ECS queue, not instantly), with a refund if the
+  hull never improves. **Repair** costs
   the worse of body/engine shortfall × purchase price × `REPAIR_RATE`, then restores health via
   `SET_VEHICLE_FIXED` + the two health setters (this build reports vehicle health as normalized
   0.0–1.0 floats).
