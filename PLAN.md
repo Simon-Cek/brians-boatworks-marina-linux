@@ -260,6 +260,13 @@ damage state. Repair now also fires `ENTITY::_RESET_ENTITY_DAMAGE_STATE` (logged
 field test shows whether the call took). The entity-health telemetry probe read 0/0 (wrong
 signature for vehicles) and is removed.
 
+**v0.3.10 — the engine cover still survived (2026-12-23, fourth field log):**
+`_RESET_ENTITY_DAMAGE_STATE` fired ok but the visual damage persisted. Repair now also fires
+`VEHICLE::_FORCE_VEHICLE_DOORS_CLOSED` (the bonnet is script door 4) and logs a diagnostic
+readback — permanent deformation value, per-door broken state (0..5), body/engine part-group
+damage (0x7570E9F7 / 0xC647B0E0) — so the next log pinpoints what is still wrong and which
+native to aim at it.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -307,7 +314,7 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.9 (built 2026-12-22/23, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.10 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
 at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters
@@ -315,9 +322,10 @@ land through the game's ECS queue) with refunds only when the hull truly never i
 v0.3.8 fixed the fuel reads — `GET_VEHICLE_PETROL_TANK_HEALTH` is tank *damage* (always ~1.0
 when undamaged), not fuel *level* — the fraction now comes from
 `_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL` and the fill fires `_SET_PETROL_LEVEL_FRACTION`;
-v0.3.9 added `ENTITY::_RESET_ENTITY_DAMAGE_STATE` to the repair (field log: health numbers
-mend but the visual damage state — a broken engine cover — survives `SET_VEHICLE_FIXED`) and
-flipped `CAPACITY_IS_LITERS` (probe read capacity=450 for the S23 CCS — litres, not gallons).
+v0.3.9 flipped `CAPACITY_IS_LITERS` (probe read capacity=450 — litres) and added
+`ENTITY::_RESET_ENTITY_DAMAGE_STATE`; v0.3.10 added `_FORCE_VEHICLE_DOORS_CLOSED` to the repair
+(the engine cover survived v0.3.9) plus a diagnostic readback — permanent deformation, per-door
+broken state, body/engine part-group damage — so the next log pinpoints the right native.
 
 Next candidates (the user's
 call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.

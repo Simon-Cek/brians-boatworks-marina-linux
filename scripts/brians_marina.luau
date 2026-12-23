@@ -143,6 +143,12 @@
 --   visual damage state. Repair now also fires ENTITY::_RESET_ENTITY_DAMAGE_STATE (logged
 --   so the next field test shows whether the call took). The entity-health telemetry probe
 --   read 0/0 (wrong signature for vehicles) and is removed.
+-- 0.3.10: the engine cover still survived v0.3.9 (2026-12-23, fourth field log):
+--   _RESET_ENTITY_DAMAGE_STATE fired ok but the visual damage persisted. Repair now also fires
+--   VEHICLE::_FORCE_VEHICLE_DOORS_CLOSED (the bonnet is script door 4) and logs a diagnostic
+--   readback - permanent deformation, per-door broken state (0..5), body/engine part-group
+--   damage (0x7570E9F7 / 0xC647B0E0) - so the next log pinpoints what is still wrong and which
+--   native to aim at it.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -153,7 +159,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.9"
+local VERSION = "0.3.10"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2267,15 +2273,31 @@ local function tryRepair(index)
         return
     end
     call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
-    -- field log 2026-12-23: SET_VEHICLE_FIXED mends the health numbers (body 96% -> 100%) but
-    -- the visual damage state survives - the engine cover stayed broken. _RESET_ENTITY_DAMAGE_STATE
-    -- is the entity-level damage-state reset; fire it too and log whether the call took.
     local okReset, errReset = pcall(vise.native.call, "ENTITY::_RESET_ENTITY_DAMAGE_STATE", "h->", veh)
-    say(string.format("repair: _RESET_ENTITY_DAMAGE_STATE %s", okReset and "fired ok" or ("FAILED: " .. tostring(errReset))))
+    -- field log 2026-12-23 (third session): health numbers mend (96% -> 100%) but the engine
+    -- cover stays visually broken - SET_VEHICLE_FIXED + _RESET_ENTITY_DAMAGE_STATE do not touch
+    -- the visual damage state. _FORCE_VEHICLE_DOORS_CLOSED should close the bonnet (script door
+    -- 4); a diagnostic readback then logs permanent deformation, per-door broken state and the
+    -- body/engine part-group damage so the next log pinpoints what is still wrong.
+    local okDoors, errDoors = pcall(vise.native.call, "VEHICLE::_FORCE_VEHICLE_DOORS_CLOSED", "h->", veh)
     call("VEHICLE::SET_VEHICLE_BODY_HEALTH", "h,f32->", veh, 1.0)
     call("VEHICLE::SET_VEHICLE_ENGINE_HEALTH", "h,f32->", veh, 1.0)
-    say(string.format("repair: the %s (hull %s) body %s engine %s - mend fired, verifying, charged %d",
-        name, hullTag(veh), hullPct(body0), hullPct(engine0), price))
+    local diag = {}
+    local okDef, defVal = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PERMANENT_DEFORMATION", "h->f32", veh)
+    diag[#diag + 1] = okDef and string.format("deform=%s", tostring(defVal)) or ("deform=ERR(" .. tostring(defVal) .. ")")
+    local brokenDoors = {}
+    for d = 0, 5 do
+        local okB, isB = pcall(vise.native.call, "VEHICLE::_IS_VEHICLE_DOOR_BROKEN", "h,i32->b", veh, d)
+        if okB and isB then brokenDoors[#brokenDoors + 1] = d end
+    end
+    diag[#diag + 1] = string.format("broken_doors=[%s]", table.concat(brokenDoors, ","))
+    local okPgB, bodyPg = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PART_GROUP_DAMAGE", "h,u32->f32", veh, 0x7570E9F7)
+    local okPgE, engPg = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_PART_GROUP_DAMAGE", "h,u32->f32", veh, 0xC647B0E0)
+    diag[#diag + 1] = okPgB and string.format("body_pg=%s", tostring(bodyPg)) or "body_pg=ERR"
+    diag[#diag + 1] = okPgE and string.format("eng_pg=%s", tostring(engPg)) or "eng_pg=ERR"
+    say(string.format("repair: the %s (hull %s) body %s engine %s - mend fired, verifying, charged %d | doors_closed=%s reset=%s | %s",
+        name, hullTag(veh), hullPct(body0), hullPct(engine0), price,
+        tostring(okDoors), tostring(okReset), table.concat(diag, " ")))
     repairJob = { veh = veh, name = name, price = price, damage0 = damage0, wait = 0.0 }
     notice(string.format("Brian is mending the %s - %s.", name, moneyText(price)), 4)
     openActiveBoatMenu() -- the job's toast brings the verdict a few seconds later
