@@ -277,6 +277,11 @@ both layers, charges a flat `DEFORM_REPAIR_FEE` ($75, until the raw value's scal
 for deform-only mends, fires `_SET_VEHICLE_DEFORMATION_SCALE(0.0)` to snap panels back, and the
 verify job counts a deform drop as a mend too.
 
+**v0.3.12 — a bodywork indicator (2026-12-23, at the player's request):** the Active boat
+menu's header line now ends in "- bodywork ok" or the raw deformation value when the hull is
+bent, and every telemetry line logs the raw deform value too — free calibration data for the
+unknown scale, so it can later become a proper percentage and a proportional repair price.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -324,7 +329,7 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.11 (built 2026-12-22/23, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.12 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
 at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters
@@ -337,7 +342,9 @@ collision-damage layer — the v0.3.10 diagnostics proved shooting damage lives 
 health (`eng_pg=0.849`) while a wall crash bends the mesh with body/engine still at 100%
 (`deform` is the invisible layer). Repair now gates on both, charges a flat
 `DEFORM_REPAIR_FEE` for deform-only mends, fires `_SET_VEHICLE_DEFORMATION_SCALE(0.0)`, and
-the verify job counts a deform drop as a mend.
+the verify job counts a deform drop as a mend. v0.3.12 added a **bodywork indicator** to the Active
+boat menu ("ok" when clean, the raw value when bent) and the raw deform value to every telemetry
+line, so the unknown scale gets calibrated into a percentage / proportional price.
 
 Next candidates (the user's
 call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.

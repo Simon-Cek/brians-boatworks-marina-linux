@@ -157,6 +157,10 @@
 --   _GET_VEHICLE_PERMANENT_DEFORMATION, gates on both layers, charges a flat DEFORM_REPAIR_FEE
 --   for deform-only mends, fires _SET_VEHICLE_DEFORMATION_SCALE(0.0) to snap panels back, and
 --   the verify job counts a deform drop as a mend too.
+-- 0.3.12: a bodywork indicator (2026-12-23, at the player's request): the Active boat menu's
+--   header line now ends in "- bodywork ok" or the raw deformation value when the hull is bent
+--   (the scale is still unknown - the telemetry lines log it every 10 s so it can be calibrated
+--   into a proper percentage / proportional price later).
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -167,7 +171,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.11"
+local VERSION = "0.3.12"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -2193,6 +2197,13 @@ local function hullPct(v)
     if p < 0 then p = 0 elseif p > 100 then p = 100 end
     return tostring(p) .. "%"
 end
+-- Bodywork status for the Active boat menu: "ok" when the deformation layer is clean, the raw
+-- value when it is bent (scale still unknown - the telemetry logs calibrate it), "??" on error.
+local function deformText(v)
+    if type(v) ~= "number" then return "??" end
+    if v < 0.005 then return "ok" end
+    return string.format("%.2f", v)
+end
 -- The one boat out on the water (the marina keeps only one), or nil.
 local function outBoatIndex()
     for i, b in ipairs(fleet) do
@@ -2493,9 +2504,10 @@ openActiveBoatMenu = function()
     local c = catalogFor(b.model)
     local name = c and c.name or ("Boat " .. index)
     local body, engine, petrol = readHullHealth(b.veh)
+    local deform = readDeformation(b.veh)
     openList({
-        { text = string.format("The %s - hull %s - engine %s - tank %s",
-            name, hullPct(body), hullPct(engine), hullPct(petrol)) },
+        { text = string.format("The %s - hull %s - engine %s - tank %s - bodywork %s",
+            name, hullPct(body), hullPct(engine), hullPct(petrol), deformText(deform)) },
         { text = "Repair" },
         { text = "Refuel" },
         { text = "Back" },
@@ -2544,9 +2556,10 @@ local function tickTelemetry(dt)
         telemetry.x, telemetry.y, telemetry.z = x, y, z
     end
     local body, engine, petrol = readHullHealth(veh)
+    local deform = readDeformation(veh)
     local c = catalogFor(b.model)
-    say(string.format("telemetry: the %s (hull %s) tank %s body %s engine %s dist %.0fm",
-        c and c.name or "boat", tag, hullPct(petrol), hullPct(body), hullPct(engine), telemetry.dist))
+    say(string.format("telemetry: the %s (hull %s) tank %s body %s engine %s deform %s dist %.0fm",
+        c and c.name or "boat", tag, hullPct(petrol), hullPct(body), hullPct(engine), deformText(deform), telemetry.dist))
 end
 
 -- ---------- prompt + tick ----------
