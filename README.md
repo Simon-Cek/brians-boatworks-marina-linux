@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.3.25 loaded ...`.
+`brians-marina: v0.3.26 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -55,21 +55,23 @@ See `pengvin/brians-marina/README.md` for the details.
 
 1. Go to **Brian's Boatworks & Marina** (KY_41) — the dock on the west coast. The map blip and the
    interaction prompt (E) are at the **boat ramp**, just south-west of the hoist.
-2. Press the prompt to open Brian's menu:
-   - **Buy a boat** — browse the 28-boat catalog (paginated) and purchase with cash from
-     your wallet. The list only shows hulls you do **not** own yet — one of each model — so
-     a sold boat walks back onto it.
-   - **My fleet** — your boats (up to 5). Recall one (she lands in the water at your
-     **saved spot**, see Known limits) or store it back at the marina. Only **one boat is
-     out at a time** — recalling a new one puts the current one away first, and Brian refuses
-     if you are still aboard her.
+2. Press the prompt to open Brian's menu. The boat you have **out** leads the list (her row only
+   appears while one is out):
+   - **<boat name> (Active)** — the hull you have **out**: her live **bodywork / engine / hull /
+     tank** percentages, then **Repair** (damage-scaled — a share of her purchase price) or
+     **Refuel** (per gallon, at the game's own Key Lento pump price). Each confirms with its
+     price before any money moves.
+   - **My fleet** — your boats (up to 5). Each row carries the tap that acts on her: **(get)**
+     recalls a stored hull to the water at your **saved spot** (see Known limits), **(store)**
+     puts the out one away. Only **one boat is out at a time** — recalling a new one puts the
+     current one away first, and Brian refuses if you are still aboard her.
+   - **Buy a boat** — browse the 28-boat catalog (paginated) and purchase with cash from your
+     wallet. The list only shows hulls you do **not** own yet — one of each model — so a sold
+     boat walks back onto it.
    - **Sell a boat** — sell a *stored* boat for **45%** of what it cost.
    - **Respray** — **Paint a boat** in one of 61 colours or change its **finish** (gloss,
-     metallic, matte metallic — free, like the original's shop), or **Scan appearance** to
-     log what a hull is currently wearing.
-   - **Active boat** — the hull you have **out**: her live hull / engine / tank numbers, then
-     **Repair** (damage-scaled — a share of her purchase price) or **Refuel** (per gallon, at
-     the game's own Key Lento pump price). Each confirms with its price before any money moves.
+     metallic, matte metallic — free, like the original's shop), or **Scan appearance** to log
+     what a hull is currently wearing.
    - **About** — version and credits.
 3. A recalled hull lands afloat at your saved water spot; board it and drive/sail off.
 
@@ -113,10 +115,11 @@ can be recalled again.
   **Refuel** costs the gallons she is short × $4.29 — the game's own Key Lento pump price —
   with the fuel fraction read from `_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL` (level/capacity
   summed over her tanks; the old `GET_VEHICLE_PETROL_TANK_HEALTH` is tank *damage*, not level,
-  and read 100% on a half-empty tank) and the fill fired through `_SET_PETROL_LEVEL_FRACTION`;
-  until the probe is field-verified a flat `FULL_TANK_FEE` stands in, and its raw numbers are
-  logged. A `LOG_TELEMETRY` logger writes tank/body/engine + entity health + distance
-  to `vise.log` every 10 s while a boat is out, so the prices can be tuned from real play.
+  and read 100% on a half-empty tank) and the fill fired through `_SET_PETROL_LEVEL_FRACTION`.
+  That probe now reads real tank levels in the field, so the per-gallon price stands; a flat
+  `FULL_TANK_FEE` only covers a hull whose capacity cannot be read. A `LOG_TELEMETRY` logger
+  writes tank/body/engine + entity health + distance to `vise.log` every 10 s while a boat is
+  out, so the prices can be tuned from real play.
 - **Store** verifies the hull is really gone: the game never deletes a *mission entity*
   (the same marking that keeps your boat from despawning), so a hull that survives the
   delete chain is hidden under the map — out of sight and collision — rather than left
@@ -139,8 +142,8 @@ can be recalled again.
   (`RECALL_X/Y/Z` — where recalled hulls materialise).
 - Service prices: `FUEL_PRICE_PER_GALLON` ($4.29 — GTA VI's own Key Lento regular price;
   Rockstar says pump prices do not fluctuate), `REPAIR_RATE` (share of the hull's purchase
-  price a 100%-damaged boat costs to mend), `FULL_TANK_FEE` (fill-up fallback while the
-  capacity probe is unverified), `CAPACITY_IS_LITERS` (unit switch for the probe), and the
+  price a 100%-damaged boat costs to mend), `FULL_TANK_FEE` (fill-up fallback for a hull whose
+  capacity probe cannot be read), `CAPACITY_IS_LITERS` (unit switch for the probe), and the
   `LOG_TELEMETRY` calibration logger (`TELEMETRY_EVERY` seconds).
 
 ## Known limits

@@ -384,10 +384,18 @@ storage or "<name> (store)" out on the water, and tapping the row does that acti
 pick-a-boat-then-pick-get/store submenu is gone. The row drops its price/state text (the get/store
 label carries the state).
 
-**v0.3.25 — TEMP diagnostic (2026-12-23):** field report says every root-menu row opens the
+**v0.3.25 — TEMP diagnostic (2026-12-23):** field report said every root-menu row opened the
 Active-boat menu (every pick landing on row 1, the `(Active)` row, now that a boat is out). The root
-and fleet callbacks log the index/action the list menu returns + the rows as drawn, to tell a stuck
-highlight (VISE list menu) from bad routing. Diagnostic comes out once the cause is known.
+and fleet callbacks logged the index/action the list menu returns + the rows as drawn, to tell a
+stuck highlight (VISE list menu) from bad routing. **Outcome:** the logged picks varied correctly
+(row 1 → active, 2 → fleet, 5 → respray, each opening its own menu) — routing is sound, and the
+report was a transient highlight blip, not a code bug.
+
+**v0.3.26 — diagnostic out + README refresh (2026-12-23):** the v0.3.25 pick-index diagnostic is
+out (it proved its worth). READMEs refreshed to the current menu: Active-first order with
+`<boat name> (Active)`, bodywork/engine/hull/tank percentages, one-tap `(get)`/`(store)` My fleet;
+and the refuel-pricing text corrected (the capacity probe is field-verified — per-gallon price is
+live, `FULL_TANK_FEE` is only the fallback).
 
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 

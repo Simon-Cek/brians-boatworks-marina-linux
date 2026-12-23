@@ -232,6 +232,11 @@
 --   every pick seems to land on row 1 (the (Active) row, now that a boat is out). The root and fleet
 --   callbacks now log the index/action the list menu hands back plus the rows as drawn, to tell a
 --   stuck highlight (VISE list menu) from bad routing in here. Comes out once the cause is known.
+-- 0.3.26: the v0.3.25 pick-index diagnostic is out, and it earned its keep. The logged picks varied
+--   correctly (row 1 -> active, 2 -> fleet, 5 -> respray, each opening its own menu), so root-menu
+--   routing is sound and the "every row opens the Active-boat menu" report was a transient highlight
+--   blip, not bad routing. READMEs refreshed for the current menu (Active-first order, bodywork %,
+--   one-tap My fleet).
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -242,7 +247,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.25"
+local VERSION = "0.3.26"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -1899,12 +1904,6 @@ local function openFleetMenu()
     end
     openList(descs, function(index: number)
         local b = fleet[index]
-        -- TEMP DIAGNOSTIC (v0.3.25): log the index the list menu hands back per boat tap (field
-        -- report: picks landing on the wrong row); removed once the cause is known.
-        local rowTexts = {}
-        for k, d in ipairs(descs) do rowTexts[k] = d.text end
-        say(string.format("menu: fleet pick idx=%s of %d rows=[%s]",
-            tostring(index), #descs, table.concat(rowTexts, " | ")))
         if not b then
             notice("Brian takes good care of empty docks. See you at the buy menu!", 4)
             return
@@ -2216,14 +2215,6 @@ local function openRoot()
     for _, it in ipairs(items) do descs[#descs + 1] = { text = it.text } end
     openList(descs, function(index: number)
         local action = items[index] and items[index].action
-        -- TEMP DIAGNOSTIC (v0.3.25): field report - every root row opens the Active-boat menu,
-        -- i.e. every pick seems to land on row 1. Log the index/action the list menu hands back
-        -- and the rows as drawn, to tell a stuck highlight (VISE list menu) from bad routing.
-        -- Removed once the cause is known.
-        local rowTexts = {}
-        for k, it in ipairs(items) do rowTexts[k] = it.text end
-        say(string.format("menu: root pick idx=%s act=%s of %d rows=[%s]",
-            tostring(index), tostring(action), #items, table.concat(rowTexts, " | ")))
         if action == "active" then
             openActiveBoatMenu()
         elseif action == "fleet" then
