@@ -402,6 +402,12 @@ respray colour or a finish now apply on tap — the "Buy/Sell/Respray/Put … ?"
 (the price was already on the row). Repair and refuel still confirm their price. Every action keeps
 its own guards (cash / fleet-full / owned / stored / job-running), so a bad tap just toasts.
 
+**v0.3.28 — scan out, finish menu tidied (2026-12-23):** the appearance scan's research job is done
+(it proved the paint-item hashes the live respray/finish code uses; the scan itself feeds nothing the
+menus need), so the "Scan appearance" row and its whole two-pass tick job are removed. The finish
+menu's "Finish for the X" row is gone too — it only ever bounced back to the paint-kind menu, and the
+finish rows already apply on tap.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions

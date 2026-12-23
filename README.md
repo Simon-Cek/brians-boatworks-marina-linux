@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.3.27 loaded ...`.
+`brians-marina: v0.3.28 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -71,8 +71,7 @@ See `pengvin/brians-marina/README.md` for the details.
      boat walks back onto it.
    - **Sell a boat** — sell a *stored* boat for **45%** of what it cost.
    - **Respray** — **Paint a boat** in one of 61 colours or change its **finish** (gloss,
-     metallic, matte metallic — free, like the original's shop), or **Scan appearance** to log
-     what a hull is currently wearing.
+     metallic, matte metallic — free, like the original's shop).
    - **About** — version and credits.
 3. A recalled hull lands afloat at your saved water spot; board it and drive/sail off.
 

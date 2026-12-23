@@ -242,6 +242,11 @@
 --   already on the row). Repair and refuel still confirm their price. Every action keeps its own
 --   guards (cash / fleet-full / owned / stored / job-running), so a bad tap just toasts, never
 --   misfires.
+-- 0.3.28: the appearance scan is out - its research job is done (it proved the paint-item hashes
+--   the live respray/finish code uses; the scan itself fed nothing the menus need), so the "Scan
+--   appearance" row and its whole two-pass tick job are removed. The finish menu's "Finish for
+--   the X" row is gone too - it only ever bounced back to the paint-kind menu, and the finish
+--   rows already apply on tap.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -252,7 +257,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.27"
+local VERSION = "0.3.28"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -1528,236 +1533,6 @@ local function storeBoat(index)
     notice(string.format("Brian is storing the %s...", name), 3)
 end
 
--- ---------- appearance scan (research for the respray/paint shop) ----------
--- This build has no vehicle-colour natives (no SET_VEHICLE_COLOR / SET_VEHICLE_COLOURS): a boat's
--- look is built from equipment / mod items - hashes fitted to slots with _ADD_MOD_ITEM_TO_VEHICLE,
--- the same system the original mod's paint shop used. Before a paint shop can offer real colours we
--- must learn what slots and items each boat actually has in this build. This READ-ONLY scan logs,
--- for one recalled boat: its model, the item fitted in each known paint slot, every mod slot, every
--- fitted item, every kit item (the options that could be fitted) and any presets. It never fits or
--- removes anything, so it is safe to run.
---
--- The game returns these lists as script arrays (a pointer written into a buffer, like
--- GET_PED_NEARBY_VEHICLES). Layout seen in game by leonida-patrol on 2026-12-12: +0x08 u32 count,
--- +0x28 first u32 element (stride 4). NOTE: _GET_MOD_ITEMS_FOR_SLOT is deliberately NOT used - with
--- a null filter it crashed the game (leonida, 2026-12-12); instead every item is read and grouped by
--- its slot with _GET_VEHICLE_MOD_ITEM_SLOT.
-
--- The paint slots to probe by name: leonida's four PAINT slots first, then the original mod's
--- remaining paint slots (src/Paint.h), in case this build uses them too.
-local SCAN_PAINT_SLOTS = {
-    { "paint1", 0xFDB508CB }, { "paint2", 0x96853611 }, { "paint3", 0x5A3D8325 }, { "paint4", 0x32A87BF6 },
-    { "paint5", 0xACE68306 }, { "paint6", 0x7F520968 }, { "paint7", 0x05271C29 }, { "paint8", 0xE2A9482F },
-    { "paint9", 0x68DBE4F2 }, { "paint10", 0xCA4430C4 }, { "paint11", 0x69D2023B }, { "paint12", 0x805D8F10 },
-}
-local SCAN_RADIUS = 80.0 -- metres: how far an active boat may be and still be scanned
-
--- A u32 hash as 8 hex digits, or "empty" for the 0 / 0xFFFFFFFF sentinels the game uses for
--- "no item in this slot".
-local function hashOrEmpty(v)
-    local n
-    if type(v) == "number" then
-        n = v
-    elseif type(v) == "string" then
-        n = tonumber(v, 16)
-    end
-    if n == 0 or n == 4294967295 then return "empty" end
-    if type(v) == "number" then return string.format("%08X", math.floor(v)) end
-    if type(v) == "string" then return v:upper() end
-    return tostring(v)
-end
-
--- Read one of the game's script-array natives (slots / items / presets / kit). Returns a list of
--- u32 hashes, or nil if the native failed or returned nothing.
-local scanBuf = buffer.create(8)
-local function readArray(label, native, sig, veh)
-    buffer.fill(scanBuf, 0, 0)
-    local ok, err = pcall(vise.native.call, native, sig, veh, scanBuf)
-    if not ok then
-        say("scan: " .. label .. " FAILED: " .. tostring(err))
-        return nil
-    end
-    local addr = buffer.readu32(scanBuf, 4) * 4294967296 + buffer.readu32(scanBuf, 0)
-    if addr < 65536 then
-        say("scan: " .. label .. ": no array")
-        return nil
-    end
-    local head = vise.memory.read(addr, 64)
-    if head == nil then
-        say("scan: " .. label .. ": header unreadable")
-        return nil
-    end
-    local count = buffer.readu32(head, 8)
-    if count > 2000 then
-        say("scan: " .. label .. ": odd count " .. tostring(count))
-        return nil
-    end
-    local mem = vise.memory.read(addr, 0x28 + count * 4)
-    if mem == nil then
-        say("scan: " .. label .. ": data unreadable")
-        return nil
-    end
-    local list = {}
-    for k = 0, count - 1 do
-        table.insert(list, buffer.readu32(mem, 0x28 + k * 4))
-    end
-    return list
-end
-
--- Log a flat list of hashes, 12 per line.
-local function scanLogList(label, list)
-    say(string.format("scan: %s: %d entries", label, #list))
-    local row = {}
-    for k, h in ipairs(list) do
-        table.insert(row, string.format("%08X", h))
-        if #row == 12 or k == #list then
-            say("scan:   " .. table.concat(row, " "))
-            row = {}
-        end
-    end
-end
-
--- The nearest active fleet boat with a hull we can read (within SCAN_RADIUS), or nil.
-local function pickScanTarget()
-    local px, py, pz = myPos()
-    if not px then return nil, nil end
-    local best, bestD, bestName = nil, SCAN_RADIUS * SCAN_RADIUS, nil
-    for i, b in ipairs(fleet) do
-        if b.state == "a" and b.veh and entityExists(b.veh) then
-            local okc, hx, hy, hz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", b.veh, true)
-            if okc and hx then
-                local d = (hx - px) ^ 2 + (hy - py) ^ 2 + (hz - pz) ^ 2
-                if d < bestD then
-                    local c = catalogFor(b.model)
-                    best, bestD = b.veh, d
-                    bestName = c and c.name or ("boat " .. i)
-                end
-            end
-        end
-    end
-    return best, bestName
-end
-
--- The scan runs as a small two-pass job driven by the tick (grouping ~150 items by slot is 2 native
--- calls each, so it is spread out instead of hitching one frame): pass 1 = fitted items, pass 2 =
--- kit items (what could be fitted). `scan` is nil when no scan is running.
-local scan = nil
-
-local function scanLogGrouped(label, by_slot, order)
-    say(string.format("scan: %s, grouped by slot:", label))
-    for _, slot in ipairs(order) do
-        local items = by_slot[slot]
-        say(string.format("scan:   slot %08X (%d):", slot, #items))
-        for i = 1, #items, 12 do
-            local row = {}
-            for k = i, math.min(i + 11, #items) do
-                table.insert(row, items[k])
-            end
-            say("scan:     " .. table.concat(row, " "))
-        end
-    end
-end
-
-local function startScan()
-    if scan then
-        notice("A scan is already running.", 3)
-        return
-    end
-    local veh, name = pickScanTarget()
-    if not veh then
-        notice("Recall a boat from My fleet, stand near her, then run the scan.", 6)
-        say("scan: no active boat nearby to scan")
-        return
-    end
-    say(string.format("scan: === appearance scan of the %s (hull %s) ===", name, hullTag(veh)))
-    say("scan: model " .. tostring(modelOf(veh)))
-    -- what is fitted in each known paint slot right now
-    for _, s in ipairs(SCAN_PAINT_SLOTS) do
-        local item, err = call("VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE", "h,u32->u32", veh, s[2])
-        if err == nil then
-            say(string.format("scan: slot %s (%08X) current: %s", s[1], s[2], hashOrEmpty(item)))
-        else
-            say(string.format("scan: slot %s (%08X) read failed: %s", s[1], s[2], tostring(err)))
-        end
-    end
-    -- Finish/type report (read-only): what the hull's five type slots wear right now. (The first
-    -- version of this diagnostic asked _IS_MOD_INSTALLED_ON_VEHICLE per type item, but that
-    -- native answers "is this slot occupied", not "is this exact item fitted" - it claimed
-    -- matte_metallic on a hull the grouped list showed wearing gloss. Reading the slot's item
-    -- and matching it against the channel's three type items is the truthful way.)
-    say("scan: --- finish/type report ---")
-    for ch = 1, 5 do
-        local item = paintSlotItem(veh, FINISH_SLOTS[ch])
-        local fitted = "none"
-        if item then
-            fitted = "other (" .. hashOrEmpty(item) .. ")"
-            for t = 1, 3 do
-                if FINISH_TYPES[ch][t] == item then
-                    fitted = FINISH_NAMES[t] .. " (" .. hashOrEmpty(item) .. ")"
-                end
-            end
-        end
-        say(string.format("scan: finish ch%d (slot %s): %s", ch, hashOrEmpty(FINISH_SLOTS[ch]), fitted))
-    end
-    local worn, layers = finishWorn(veh)
-    say(string.format("scan: finish summary: %d of 5 type slots fitted, majority = %s",
-        layers, worn and FINISH_NAMES[worn] or "none"))
-    -- the slots, the presets, then the fitted items (grouped on the following ticks)
-    local slots = readArray("mod-slots", "VEHICLE::_GET_MOD_SLOTS_FOR_VEHICLE", "h,buf->", veh)
-    if slots then scanLogList("mod-slots", slots) end
-    local presets = readArray("presets", "VEHICLE::_GET_POSSIBLE_PRESETS_FOR_VEHICLE", "h,buf->", veh)
-    if presets then scanLogList("presets", presets) end
-    local items = readArray("fitted items", "VEHICLE::_GET_MOD_ITEMS_ON_VEHICLE", "h,buf->", veh)
-    if items == nil then
-        notice("Brian could not read that boat's items.", 5)
-        say("scan: fitted items unreadable - aborting")
-        return
-    end
-    scan = { veh = veh, name = name, label = "fitted items", items = items, at = 1,
-        by_slot = {}, order = {}, pass = 1 }
-    notice(string.format("Scanning the %s - the results go to vise.log.", name), 4)
-end
-
-local function tickScan()
-    local j = scan
-    if not j then return end
-    -- group up to 40 items this tick (2 natives each), then log the pass and move on
-    local last = math.min(#j.items, j.at + 39)
-    for k = j.at, last do
-        local item = j.items[k]
-        local okS, slot = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT", "u32->u32", item)
-        local okI, inst = pcall(vise.native.call, "VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE", "h,u32->b", j.veh, item)
-        if not okS or type(slot) ~= "number" then slot = 0 end
-        if j.by_slot[slot] == nil then
-            j.by_slot[slot] = {}
-            table.insert(j.order, slot)
-        end
-        local mark = ""
-        if okI and inst == true then mark = "*" end
-        table.insert(j.by_slot[slot], string.format("%08X%s", item, mark))
-    end
-    j.at = last + 1
-    if j.at <= #j.items then return end -- more to group next tick
-    scanLogGrouped(j.label, j.by_slot, j.order)
-    if j.pass == 1 then
-        -- second pass: everything the boat's mod kit offers (the paint options we could fit)
-        local kit = readArray("kit items", "VEHICLE::_GET_MOD_KIT_ITEMS", "h,buf->b", j.veh)
-        if kit == nil then
-            scan = nil
-            notice("Scan done (kit list unreadable - see vise.log).", 6)
-            say("scan: kit items unreadable - done")
-            return
-        end
-        scan = { veh = j.veh, name = j.name, label = "kit items (could be fitted)", items = kit,
-            at = 1, by_slot = {}, order = {}, pass = 2 }
-        say("scan: now the kit items (what could be fitted)")
-    else
-        scan = nil
-        say("scan: done")
-        notice("Appearance scan done - everything is in vise.log.", 6)
-    end
-end
-
 -- ---------- menu text (this VISE serves custom words by hash) ----------
 -- The game's list menu shows text labels; this build has no VISE::_SET_TEXT_LABEL, so each
 -- row's words are served under our own joaat hash via vise.gameui.text_set, and the menu
@@ -2052,8 +1827,6 @@ end
 local function openFinishMenu(index)
     local b = fleet[index]
     if not b then openPaintShop() return end
-    local c = catalogFor(b.model)
-    local name = c and c.name or ("Boat " .. index)
     local worn = nil
     if b.state == "a" and b.veh and entityExists(b.veh) then
         worn = finishWorn(b.veh)
@@ -2065,7 +1838,6 @@ local function openFinishMenu(index)
         if cur == t then mark = " (current)" end
         table.insert(descs, { text = FINISH_NAMES[t] .. mark })
     end
-    table.insert(descs, { text = string.format("Finish for the %s", name) })
     table.insert(descs, { text = "Back" })
     openList(descs, function(sel: number)
         if sel <= 3 then
@@ -2164,12 +1936,9 @@ end
 local function openResprayMenu()
     openList({
         { text = "Paint a boat" },
-        { text = "Scan appearance" },
     }, function(index: number)
         if index == 1 then
             openPaintShop()
-        elseif index == 2 then
-            startScan()
         end
     end)
 end
@@ -2697,7 +2466,6 @@ vise.on_tick(function(_dt: number)
     tickPaint(_dt)
     tickFinishJob(_dt)
     tickDelete(_dt)
-    tickScan()
     tickTelemetry(_dt)
     tickRepairJob(_dt)
     tickRefuelJob(_dt)
