@@ -136,6 +136,13 @@
 --   logs entity health/max as a diagnostic while the body/engine 100%-despite-damage mystery
 --   is still open (the getters worked in the first log - body 87% - so the second session's
 --   damage may have landed on a part group the boat getters do not cover).
+-- 0.3.9: visual damage survives the mend (2026-12-23, third field log): refuel works (probe
+--   read capacity=450 level=335.9 - litres, so CAPACITY_IS_LITERS flips true and the same
+--   fill now quotes ~$129 instead of $489) and the health numbers mend (body 96% -> 100%),
+--   but the engine cover stayed visually broken: SET_VEHICLE_FIXED mends health, not the
+--   visual damage state. Repair now also fires ENTITY::_RESET_ENTITY_DAMAGE_STATE (logged
+--   so the next field test shows whether the call took). The entity-health telemetry probe
+--   read 0/0 (wrong signature for vehicles) and is removed.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -146,7 +153,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.8"
+local VERSION = "0.3.9"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -178,10 +185,11 @@ end
 -- (unverified). Brian charges the Key Lento regular price per gallon of what she is short.
 local FUEL_PRICE_PER_GALLON = 4.29
 local FUEL_LITERS_PER_GALLON = 3.78541
--- The capacity probe (VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL) reports its numbers in
--- an unconfirmed unit: flip this to true if the logged capacity reads like litres (a 50-gal
--- tank would log ~190). The "refuel probe:" log line shows the raw numbers to judge by.
-local CAPACITY_IS_LITERS = false
+-- The capacity probe (VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL) reports in litres:
+-- the 2026-12-23 field log read capacity=450 for the S23 CCS - 450 gal would be ship-sized,
+-- 450 L (~119 gal) is a realistic powerboat tank. The "refuel probe:" log line shows the raw
+-- numbers if this ever needs revisiting.
+local CAPACITY_IS_LITERS = true
 -- A 100%-damaged hull costs this share of its purchase price to mend (damage = the worse of
 -- the body/engine shortfall). Tunable from the telemetry log below.
 local REPAIR_RATE = 0.10
@@ -2259,6 +2267,11 @@ local function tryRepair(index)
         return
     end
     call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
+    -- field log 2026-12-23: SET_VEHICLE_FIXED mends the health numbers (body 96% -> 100%) but
+    -- the visual damage state survives - the engine cover stayed broken. _RESET_ENTITY_DAMAGE_STATE
+    -- is the entity-level damage-state reset; fire it too and log whether the call took.
+    local okReset, errReset = pcall(vise.native.call, "ENTITY::_RESET_ENTITY_DAMAGE_STATE", "h->", veh)
+    say(string.format("repair: _RESET_ENTITY_DAMAGE_STATE %s", okReset and "fired ok" or ("FAILED: " .. tostring(errReset))))
     call("VEHICLE::SET_VEHICLE_BODY_HEALTH", "h,f32->", veh, 1.0)
     call("VEHICLE::SET_VEHICLE_ENGINE_HEALTH", "h,f32->", veh, 1.0)
     say(string.format("repair: the %s (hull %s) body %s engine %s - mend fired, verifying, charged %d",
@@ -2476,17 +2489,9 @@ local function tickTelemetry(dt)
         telemetry.x, telemetry.y, telemetry.z = x, y, z
     end
     local body, engine, petrol = readHullHealth(veh)
-    -- diagnostic while the body/engine 100%-despite-damage mystery is open: entity-level
-    -- health/max tells us whether damage lands at all when the boat getters miss it
-    local okEH, entH = pcall(vise.native.call, "ENTITY::GET_ENTITY_HEALTH", "h->f32", veh)
-    local okEM, entM = pcall(vise.native.call, "ENTITY::GET_ENTITY_MAX_HEALTH", "h->f32", veh)
-    local entTxt = "n/a"
-    if okEH and okEM and type(entH) == "number" and type(entM) == "number" and entM > 0 then
-        entTxt = string.format("%.0f/%.0f", entH, entM)
-    end
     local c = catalogFor(b.model)
-    say(string.format("telemetry: the %s (hull %s) tank %s body %s engine %s ent %s dist %.0fm",
-        c and c.name or "boat", tag, hullPct(petrol), hullPct(body), hullPct(engine), entTxt, telemetry.dist))
+    say(string.format("telemetry: the %s (hull %s) tank %s body %s engine %s dist %.0fm",
+        c and c.name or "boat", tag, hullPct(petrol), hullPct(body), hullPct(engine), telemetry.dist))
 end
 
 -- ---------- prompt + tick ----------

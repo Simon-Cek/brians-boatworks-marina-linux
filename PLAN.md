@@ -252,6 +252,14 @@ diagnostic while the body/engine 100%-despite-damage question is open (the gette
 first log — body 87% — so the second session's damage may have landed on a part group they
 don't cover).
 
+**v0.3.9 — visual damage survives the mend (2026-12-23, third field log):** refuel works
+(probe: capacity=450, level=335.9 — litres; `CAPACITY_IS_LITERS` flips true, the same fill now
+quotes ~$129 instead of $489) and the health numbers mend (body 96% → 100%, telemetry confirms),
+but the engine cover stayed visually broken: `SET_VEHICLE_FIXED` mends health, not the visual
+damage state. Repair now also fires `ENTITY::_RESET_ENTITY_DAMAGE_STATE` (logged so the next
+field test shows whether the call took). The entity-health telemetry probe read 0/0 (wrong
+signature for vehicles) and is removed.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -299,16 +307,17 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.8 (built 2026-12-22/23, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.9 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
 at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters
 land through the game's ECS queue) with refunds only when the hull truly never improves;
 v0.3.8 fixed the fuel reads — `GET_VEHICLE_PETROL_TANK_HEALTH` is tank *damage* (always ~1.0
-when undamaged), not fuel *level*, so a half-empty tank read 100% and refuel never fired; the
-fraction now comes from `_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL` and the fill fires
-`_SET_PETROL_LEVEL_FRACTION`. Telemetry also logs entity health as a diagnostic while the
-body/engine 100%-despite-damage question is open.
+when undamaged), not fuel *level* — the fraction now comes from
+`_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL` and the fill fires `_SET_PETROL_LEVEL_FRACTION`;
+v0.3.9 added `ENTITY::_RESET_ENTITY_DAMAGE_STATE` to the repair (field log: health numbers
+mend but the visual damage state — a broken engine cover — survives `SET_VEHICLE_FIXED`) and
+flipped `CAPACITY_IS_LITERS` (probe read capacity=450 for the S23 CCS — litres, not gallons).
 
 Next candidates (the user's
 call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
