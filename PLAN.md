@@ -309,17 +309,6 @@ bodywork service. A bodywork-only job verifies by "the boat survived" (the cover
 mend are both invisible to every detector, so there is no improvement to measure) instead of the
 improvement check that would always refund it.
 
-**v0.3.17 — the part natives are no-ops, so a repair is a rebuild (2026-12-23, v0.3.16 session):**
-the mend fired with `clear/doors/reset/scale` all true and every probe still read 0 (`deform 0`,
-`doors[]`, `brk 0`, `eLvl/bLvl/ePg 0`) on a visibly broken-off cover — no signature of the
-part-damage system can see or fix it on this build. A repair now respawns the hull: the charge is
-taken, a fresh hull of the same model is spawned at the old hull's spot (the proven recall
-load/create/find machine — or at the marina water spot when she is far, since the find phase only
-sees hulls near the player), her recorded paint + finish are re-fitted, the old hull is sent away,
-and the fleet re-links to the new one. A pristine hull is a guaranteed fix for every damage layer at
-once; a failed rebuild refunds and leaves the old hull untouched. The player must step out first
-(the old hull is sent away from under them).
-
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
@@ -367,7 +356,7 @@ shows only hulls you do not own (one ownership per model, reappears after a sale
 follows the boat that is out on the map and dies with her when stored, and recalling a new
 boat puts the current one away first (refused if the player is still aboard her).
 
-**v0.3.4–v0.3.17 (built 2026-12-22/23, pending field test):** repair & refuel services under one
+**v0.3.4–v0.3.16 (built 2026-12-22/23, pending field test):** repair & refuel services under one
 **Active boat** root item (v0.3.5 moved them there at the player's request); v0.3.6 priced them
 against the game's own economy — refuel per gallon at the Key Lento pump price ($4.29), repair
 at 10% of hull value per damage point; v0.3.7 made both verify over a few seconds (the setters
