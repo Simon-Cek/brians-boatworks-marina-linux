@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.3.26 loaded ...`.
+`brians-marina: v0.3.27 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -56,7 +56,8 @@ See `pengvin/brians-marina/README.md` for the details.
 1. Go to **Brian's Boatworks & Marina** (KY_41) — the dock on the west coast. The map blip and the
    interaction prompt (E) are at the **boat ramp**, just south-west of the hoist.
 2. Press the prompt to open Brian's menu. The boat you have **out** leads the list (her row only
-   appears while one is out):
+   appears while one is out), and picking a boat, colour or finish applies it right away — no
+   confirmation step (Repair and Refuel still confirm their price):
    - **<boat name> (Active)** — the hull you have **out**: her live **bodywork / engine / hull /
      tank** percentages, then **Repair** (damage-scaled — a share of her purchase price) or
      **Refuel** (per gallon, at the game's own Key Lento pump price). Each confirms with its

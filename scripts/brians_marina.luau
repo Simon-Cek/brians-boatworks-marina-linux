@@ -237,6 +237,11 @@
 --   routing is sound and the "every row opens the Active-boat menu" report was a transient highlight
 --   blip, not bad routing. READMEs refreshed for the current menu (Active-first order, bodywork %,
 --   one-tap My fleet).
+-- 0.3.27: one less tap across the shop menus. Buying, selling, and picking a respray colour or a
+--   finish now apply on tap - the "Buy/Sell/Respray/Put ... ?" confirm step is gone (the price was
+--   already on the row). Repair and refuel still confirm their price. Every action keeps its own
+--   guards (cash / fleet-full / owned / stored / job-running), so a bad tap just toasts, never
+--   misfires.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -247,7 +252,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.26"
+local VERSION = "0.3.27"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -1872,13 +1877,10 @@ local function openBuyMenu(page)
     local boatRows = last - first + 1 -- the nav rows sit right after the boat rows
     openList(descs, function(index: number)
         if index <= boatRows then
+            -- Tap buys right away - no confirm step. The row already shows the price, and
+            -- tryBuy's own guards (already owned, fleet full, not enough cash) still apply.
             local boat = list[first + index - 1]
-            openList({
-                { text = string.format("Buy the %s for %s", boat.name, moneyText(boat.price)) },
-                { text = "Back" },
-            }, function(choice: number)
-                if choice == 1 then tryBuy(boat) else openBuyMenu(page) end
-            end)
+            tryBuy(boat)
         elseif index == boatRows + 1 and page > 1 then
             openBuyMenu(page - 1)
         elseif index == boatRows + 2 and last < #list then
@@ -1966,16 +1968,10 @@ local function openSellMenu()
     openList(descs, function(index: number)
         if index > #sellable then return end -- the empty-fleet message: nothing to sell
         local fi = sellable[index]
-        local b = fleet[fi]
-        if not b then openSellMenu() return end
-        local c = catalogFor(b.model)
-        local name = c and c.name or ("Boat " .. fi)
-        openList({
-            { text = string.format("Sell the %s for %s?", name, moneyText(resaleOf(b.price))) },
-            { text = "Back" },
-        }, function(choice: number)
-            if choice == 1 then trySell(fi) else openSellMenu() end
-        end)
+        -- Tap sells right away - no confirm step. The row already shows the resale price, and
+        -- trySell's own guards (stored, not mid-delete) still apply.
+        if not fleet[fi] then openSellMenu() return end
+        trySell(fi)
     end)
 end
 
@@ -2073,12 +2069,9 @@ local function openFinishMenu(index)
     table.insert(descs, { text = "Back" })
     openList(descs, function(sel: number)
         if sel <= 3 then
-            openList({
-                { text = string.format("Put %s finish on the %s?", FINISH_NAMES[sel], name) },
-                { text = "Back" },
-            }, function(choice: number)
-                if choice == 1 then tryFinish(index, sel) else openFinishMenu(index) end
-            end)
+            -- Tap applies the finish right away - no confirm step. tryFinish's guards (a job
+            -- still running, no finish layer fitted, record kept) still apply.
+            tryFinish(index, sel)
         else
             openPaintKindMenu(index)
         end
@@ -2089,8 +2082,6 @@ openColorMenu = function(index, page)
     page = page or 1
     local b = fleet[index]
     if not b then openPaintShop() return end
-    local c = catalogFor(b.model)
-    local name = c and c.name or ("Boat " .. index)
     local descs = {}
     local first = (page - 1) * PAINT_PAGE + 1
     local last = math.min(first + PAINT_PAGE - 1, #PAINT_SWATCHES)
@@ -2104,13 +2095,10 @@ openColorMenu = function(index, page)
     local colorRows = last - first + 1 -- the nav rows sit right after the colour rows
     openList(descs, function(sel: number)
         if sel <= colorRows then
+            -- Tap paints right away - no confirm step. tryPaint's guards (a finish job still
+            -- running, record kept) still apply.
             local ci = first + sel - 1
-            openList({
-                { text = string.format("Respray the %s in %s?", name, PAINT_NAMES[ci]) },
-                { text = "Back" },
-            }, function(choice: number)
-                if choice == 1 then tryPaint(index, ci) else openColorMenu(index, page) end
-            end)
+            tryPaint(index, ci)
         elseif sel == colorRows + 1 and page > 1 then
             openColorMenu(index, page - 1)
         elseif sel == colorRows + 2 and last < #PAINT_SWATCHES then

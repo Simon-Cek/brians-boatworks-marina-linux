@@ -397,6 +397,11 @@ out (it proved its worth). READMEs refreshed to the current menu: Active-first o
 and the refuel-pricing text corrected (the capacity probe is field-verified — per-gallon price is
 live, `FULL_TANK_FEE` is only the fallback).
 
+**v0.3.27 — one less tap across the shop menus (2026-12-23):** buying, selling, and picking a
+respray colour or a finish now apply on tap — the "Buy/Sell/Respray/Put … ?" confirm step is gone
+(the price was already on the row). Repair and refuel still confirm their price. Every action keeps
+its own guards (cash / fleet-full / owned / stored / job-running), so a bad tap just toasts.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
