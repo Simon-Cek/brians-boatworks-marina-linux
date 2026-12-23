@@ -384,6 +384,11 @@ storage or "<name> (store)" out on the water, and tapping the row does that acti
 pick-a-boat-then-pick-get/store submenu is gone. The row drops its price/state text (the get/store
 label carries the state).
 
+**v0.3.25 — TEMP diagnostic (2026-12-23):** field report says every root-menu row opens the
+Active-boat menu (every pick landing on row 1, the `(Active)` row, now that a boat is out). The root
+and fleet callbacks log the index/action the list menu returns + the rows as drawn, to tell a stuck
+highlight (VISE list menu) from bad routing. Diagnostic comes out once the cause is known.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
