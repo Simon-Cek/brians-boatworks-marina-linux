@@ -368,6 +368,11 @@ tap is gone); order is Active / My fleet / Buy / Sell / Respray / About. Routing
 action-tagged instead of index-based so the conditional first row can't shift the items below it.
 The Active-boat submenu drops the boat name from its status line (it lives in the root label now).
 
+**v0.3.22 — UI tweaks (2026-12-23):** the Active-boat bodywork readout is now a percentage like the
+other vitals (100% clean, falling with permanent deformation; the old "ok"/"bent"/decimal states are
+gone — a boat never flags a broken door, so that branch was dead). A recall raises a single toast
+("Brian is bringing out the X..."); the landing confirmation is dropped.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions

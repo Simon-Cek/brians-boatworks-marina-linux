@@ -213,6 +213,11 @@
 --   Active / My fleet / Buy / Sell / Respray / About. Routing is action-tagged, not index-based, so
 --   the conditional first row can't shift the items below it. The Active-boat submenu drops the boat
 --   name from its status line (it lives in the root label now): "Bodywork .. - engine .. - hull .. - tank ..".
+-- 0.3.22: two UI tweaks. The Active-boat bodywork readout is now a percentage like the other
+--   vitals - 100% clean, falling as permanent deformation builds (the old "ok"/"bent"/decimal
+--   states are gone; a boat never flags a broken door, so that branch was dead). A recall now
+--   raises a single toast, "Brian is bringing out the X..."; the landing confirmation ("right next
+--   to you") is dropped - you can see her surface.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -223,7 +228,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.21"
+local VERSION = "0.3.22"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -1455,7 +1460,6 @@ local function tickSpawning(dt)
             if okc and hx then posStr = string.format("%.1f, %.1f, %.1f", hx, hy, hz) end
             say(string.format("recall: the %s is out (hull %s) at (%s) inWater=%s",
                 s.name, hullTag(hull), posStr, tostring(inWater(hull))))
-            notice(string.format("The %s is right next to you.", s.name), 5)
             spawning = nil
         elseif s.wait > 1.0 then
             -- Not afloat: try the next spot around the player.
@@ -2267,16 +2271,14 @@ local function readBrokenDoors(veh)
     end
     return broken
 end
--- Bodywork status for the menu: "ok" when the hull is clean, the raw deformation value when it
--- is bent, "bent" when a door/panel is flagged broken but deformation reads 0 (the cover case).
-local function bodyworkText(deform, brokenDoors)
-    if type(deform) == "number" and deform > 0.005 then
-        return string.format("%.2f", deform)
-    end
-    if brokenDoors and #brokenDoors > 0 then
-        return "bent"
-    end
-    return "ok"
+-- Bodywork condition for the menu, as a percentage like the vitals: 100% when the hull is
+-- clean, falling as permanent deformation builds. Deformation is a raw damage value the
+-- telemetry hasn't calibrated a scale for yet, so it's treated as a 0..1 fraction and clamped.
+local function bodyworkText(deform)
+    if type(deform) ~= "number" then return "??" end
+    local pct = math.floor((1.0 - deform) * 100.0 + 0.5)
+    if pct < 0 then pct = 0 elseif pct > 100 then pct = 100 end
+    return tostring(pct) .. "%"
 end
 local function hullPct(v)
     if type(v) ~= "number" then return "??" end
@@ -2604,10 +2606,9 @@ openActiveBoatMenu = function()
     local b = fleet[index]
     local body, engine, petrol = readHullHealth(b.veh)
     local deform = readDeformation(b.veh)
-    local doors = readBrokenDoors(b.veh)
     openList({
         { text = string.format("Bodywork %s - engine %s - hull %s - tank %s",
-            bodyworkText(deform, doors), hullPct(engine), hullPct(body), hullPct(petrol)) },
+            bodyworkText(deform), hullPct(engine), hullPct(body), hullPct(petrol)) },
         { text = "Repair" },
         { text = "Refuel" },
         { text = "Back" },
