@@ -379,6 +379,11 @@ a local at the call site resolves to a nil global, so `openRoot` crashed (`attem
 value`) before `openList` could draw anything, and the menu never appeared. `outBoatIndex` is now
 forward-declared next to `openActiveBoatMenu` (the pattern already used for it) and assigned below.
 
+**v0.3.24 — My fleet one tap shallower (2026-12-23):** each boat row now reads "<name> (get)" in
+storage or "<name> (store)" out on the water, and tapping the row does that action immediately — the
+pick-a-boat-then-pick-get/store submenu is gone. The row drops its price/state text (the get/store
+label carries the state).
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions

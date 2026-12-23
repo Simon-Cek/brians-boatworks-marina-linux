@@ -224,6 +224,10 @@
 --   down the file; in Luau a name that is not a local at the call site resolves to a nil global, so
 --   openRoot crashed before openList could draw anything. outBoatIndex is now forward-declared
 --   beside openActiveBoatMenu (the same pattern already used for it) and assigned below.
+-- 0.3.24: My fleet is one tap shallower. Each boat row now reads "<name> (get)" while she is in
+--   storage or "<name> (store)" while she is out, and tapping the row does that action right away -
+--   the old pick-a-boat-then-pick-get/store submenu is gone. The row drops the price/state text
+--   (the get/store label carries the state).
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -234,7 +238,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.23"
+local VERSION = "0.3.24"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -1880,9 +1884,11 @@ local function openFleetMenu()
     for i, b in ipairs(fleet) do
         local c = catalogFor(b.model)
         local name = c and c.name or ("Boat " .. i)
-        local state = "stored at the marina"
-        if b.state == "a" then state = "out on the water" end
-        table.insert(descs, { text = string.format("%s - %s - %s", name, moneyText(b.price), state) })
+        -- Each row carries its own action: a stored boat says (get), the one out on the water
+        -- says (store). Tapping a row does that action right away - the old pick-a-boat-then-
+        -- pick-get/store step is gone (one less menu to tap through).
+        local action = b.state == "a" and "store" or "get"
+        table.insert(descs, { text = string.format("%s (%s)", name, action) })
     end
     if #descs == 0 then
         table.insert(descs, { text = "No boats yet - buy one from Brian!" })
@@ -1893,25 +1899,11 @@ local function openFleetMenu()
             notice("Brian takes good care of empty docks. See you at the buy menu!", 4)
             return
         end
-        local c = catalogFor(b.model)
-        local name = c and c.name or ("Boat " .. index)
-        local out = b.state == "a"
-        local actionText
-        if out then
-            actionText = string.format("Store the %s - put her away", name)
+        if b.state == "a" then
+            storeBoat(index)
         else
-            actionText = string.format("Recall the %s - bring her out", name)
+            startRecall(index)
         end
-        openList({
-            { text = actionText },
-            { text = "Back" },
-        }, function(choice: number)
-            if choice == 1 then
-                if out then storeBoat(index) else startRecall(index) end
-            else
-                openFleetMenu()
-            end
-        end)
     end)
 end
 
