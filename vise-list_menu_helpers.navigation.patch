@@ -1,0 +1,66 @@
+--- /tmp/opencode/vise-list-menu-backup/mods-vise.list_menu_helpers.luau.orig	2026-12-23 11:14:07.616722971 +0700
++++ /home/simon-cek/.local/share/PengVIn/mods/vise/scripts/lib/list_menu_helpers.luau	2026-12-23 11:14:40.136166702 +0700
+@@ -123,11 +123,19 @@
+ }
+ 
+ local PLAYER_CONTROL = 0
+-local UP = vise.joaat("INPUT_GAME_MENU_UP")
+-local DOWN = vise.joaat("INPUT_GAME_MENU_DOWN")
+-local ACCEPT = vise.joaat("INPUT_GAME_MENU_ACCEPT")
+-local CANCEL = vise.joaat("INPUT_GAME_MENU_CANCEL")
+-local BUTTONS = { UP, DOWN, ACCEPT, CANCEL }
++-- Logical buttons are small indices (1..4). Each reads SEVERAL control hashes, because
++-- the game keeps different action families (game menu / script pad / frontend) mapped
++-- outside its own menus, and a single family can be invisible to a script's list menu -
++-- ui_kit_game reads the same three families for this reason. The first hash of each list
++-- is the original GAME_MENU control (so what already worked keeps working); the rest are
++-- the proven three-family control ids from ui_kit_game (build 1.0.2.1).
++local UP, DOWN, ACCEPT, CANCEL = 1, 2, 3, 4
++local BUTTON_HASHES: { { number } } = {
++    { vise.joaat("INPUT_GAME_MENU_UP"), 0x911CB09E, 0x0DC15ADD, 0x6319DB71 },
++    { vise.joaat("INPUT_GAME_MENU_DOWN"), 0x4403F97F, 0xB1DA5574, 0x05CA7C52 },
++    { vise.joaat("INPUT_GAME_MENU_ACCEPT"), 0x43DBF61F, 0x37933367, 0xC7B5340A },
++    { vise.joaat("INPUT_GAME_MENU_CANCEL"), 0x308588E6, 0x22A3B800, 0x156F7119 },
++}
+ local NO_TEXT = "0x" .. string.rep("0", 16) -- a u64 result of 0, as Luau gets it
+ 
+ -- Ticks before the highlight is set again, counting the tick of the press,
+@@ -206,25 +214,28 @@
+     pcall(vise.native.call, "HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT", "i32->", row)
+ end
+ 
+-local function is_down(action: number): boolean
+-    local ok, down = pcall(vise.native.call, "PAD::IS_CONTROL_PRESSED", "i32,u32->b", PLAYER_CONTROL, action)
+-    return ok and down == true
++local function is_down_hashes(hashes: { number }): boolean
++    for _, h in ipairs(hashes) do
++        local ok, down = pcall(vise.native.call, "PAD::IS_CONTROL_PRESSED", "i32,u32->b", PLAYER_CONTROL, h)
++        if ok and down == true then return true end
++    end
++    return false
+ end
+ 
+ -- Buttons down as the list opens are no press until let go.
+ local function note_held_buttons()
+-    for _, action in BUTTONS do
+-        was_down[action] = is_down(action)
++    for i, hashes in ipairs(BUTTON_HASHES) do
++        was_down[i] = is_down_hashes(hashes)
+     end
+ end
+ 
+--- The buttons that went down since the last tick.
++-- The logical buttons that went down since the last tick (index 1..4 = up/down/accept/cancel).
+ local function presses(): { [number]: boolean }
+     local pressed: { [number]: boolean } = {}
+-    for _, action in BUTTONS do
+-        local down = is_down(action)
+-        pressed[action] = down and not was_down[action]
+-        was_down[action] = down
++    for i, hashes in ipairs(BUTTON_HASHES) do
++        local down = is_down_hashes(hashes)
++        pressed[i] = down and not was_down[i]
++        was_down[i] = down
+     end
+     return pressed
+ end

@@ -330,6 +330,19 @@ routing (`index 5 -> openActiveBoatMenu`) is correct and unchanged since v0.3.16
 logs which menu opens (its row words) and which row index is picked. One session separates a mis-tap
 from a highlight desync in the Luau list menu. Temporary; removed once routing is confirmed.
 
+**VISE library patch — list-menu navigation (2026-12-23):** the shared `list_menu_helpers.luau`
+(the backend `GameUI.menu` uses) read only the `INPUT_GAME_MENU_*` control family for
+up/down/accept/cancel. This build does not keep that family mapped outside the game's own menus,
+so the d-pad never registered and **every pick returned row 1** — any menu item opened "Buy a
+boat." The mod's routing was always correct; the v0.3.19 field log proved it (every
+`menu: picked row 1`). Patched the library to read the **three control families** (game menu /
+script pad / frontend) the way `ui_kit_game.luau` does; the first hash of each button is still the
+original `GAME_MENU` control, then the proven three-family ids. Applied to both copies of the lib
+(`mods/vise/scripts/lib` + `mods/.pengvin/data/vise/scripts/lib`, now md5 `dffc535`); the diff is
+kept at `vise-list_menu_helpers.navigation.patch`, originals at
+`/tmp/opencode/vise-list-menu-backup/` (md5 `ea1f39f`). Worth reporting upstream to VISE — any mod
+using `GameUI.menu` hits this.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
