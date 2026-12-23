@@ -343,6 +343,20 @@ kept at `vise-list_menu_helpers.navigation.patch`, originals at
 `/tmp/opencode/vise-list-menu-backup/` (md5 `ea1f39f`). Worth reporting upstream to VISE — any mod
 using `GameUI.menu` hits this.
 
+**Menu navigation fix — verified in the field (2026-12-23):** after the library patch the log shows
+picks matching the highlighted row (`picked row 5 (Active boat)`, `picked row 3 (Refuel)`,
+`picked row 2 (Repair)`), so buy/sell/fleet/recall/repair all navigate correctly now.
+
+**Engine cover (bonnet) collision damage — known limitation, closed (2026-12-23):** the repair
+service fixes everything this build exposes. Field log: "mended - damage 3% -> 0%, deform 0.033 ->
+0, doors [] -> []", and the header then reads "bodywork ok - engine 100% - hull 100% - tank 100%".
+But the cover's *visual* collision bend is invisible to every damage layer — body/engine health,
+`_GET_VEHICLE_PERMANENT_DEFORMATION`, `_IS_VEHICLE_DOOR_BROKEN`, the part-group damage totals, and
+the v0.3.18 per-part sweep (log: `raw0[]`/`raw1[]` empty; the group damage setters fire but
+`intact` stays false and nothing visible changes). No 1.0.2.1 native reads or mends it, so it stays
+a cosmetic limitation. The player chose to stop pursuing it after extensive iteration; the repair
+service remains as-is and works for all measurable damage.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions
