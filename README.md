@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.3.28 loaded ...`.
+`brians-marina: v0.3.29 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -66,12 +66,15 @@ See `pengvin/brians-marina/README.md` for the details.
      recalls a stored hull to the water at your **saved spot** (see Known limits), **(store)**
      puts the out one away. Only **one boat is out at a time** — recalling a new one puts the
      current one away first, and Brian refuses if you are still aboard her.
-   - **Buy a boat** — browse the 28-boat catalog (paginated) and purchase with cash from your
-     wallet. The list only shows hulls you do **not** own yet — one of each model — so a sold
+   - **Buy a boat** — browse the 28-boat catalog (paginated) and buy from the account you have
+     selected. The list only shows hulls you do **not** own yet — one of each model — so a sold
      boat walks back onto it.
-   - **Sell a boat** — sell a *stored* boat for **45%** of what it cost.
+   - **Sell a boat** — sell a *stored* boat for **45%** of what it cost; the income lands in the
+     selected account.
    - **Respray** — **Paint a boat** in one of 61 colours or change its **finish** (gloss,
      metallic, matte metallic — free, like the original's shop).
+   - **Pay with: Cash / BuckMe** — the account Brian charges and pays. One tap flips it and the
+     choice is remembered; buys, sells, repairs, refuels and their refunds all follow it.
    - **About** — version and credits.
 3. A recalled hull lands afloat at your saved water spot; board it and drive/sail off.
 
@@ -90,9 +93,11 @@ can be recalled again.
   `REQUEST_MODEL` → `HAS_MODEL_LOADED` → `VISE::_CREATE_VEHICLE` (retry while the queue is
   busy) → find the hull via `PED::GET_PED_NEARBY_VEHICLES` enumeration → mark it a mission
   entity.
-- **Money** uses `VISE::_ADD_CASH` (the wallet pathset) — the same cash path the
-  wardrobe/bank mods use. (`PED::SET_PED_MONEY` reads a separate carried-cash field that
-  stays 0 in this build.)
+- **Money** uses `VISE::_ADD_CASH` against the game's two currency pathsets — the wallet
+  (pocket cash) and the **BuckMe** bank account — the same cash path the wardrobe/bank mods
+  use. The menu's **Pay with** row picks which account Brian charges (buys, repairs, refuels)
+  and pays into (sales); a service refund goes back to the account the charge came from.
+  (`PED::SET_PED_MONEY` reads a separate carried-cash field that stays 0 in this build.)
 - **Respray/paint** uses the game's equipment/mod-item system (the original's approach),
   not vehicle presets: each of 61 named swatches is six item hashes fitted to the boat's
   six paint slots (remove the old item, fit the new). Fitting is asynchronous, so the shop
@@ -145,6 +150,8 @@ can be recalled again.
   price a 100%-damaged boat costs to mend), `FULL_TANK_FEE` (fill-up fallback for a hull whose
   capacity probe cannot be read), `CAPACITY_IS_LITERS` (unit switch for the probe), and the
   `LOG_TELEMETRY` calibration logger (`TELEMETRY_EVERY` seconds).
+- The payment account (cash or BuckMe) is not a constant — it is a runtime menu choice
+  ("Pay with: ..."), persisted in `vise.storage` like the fleet.
 
 ## Known limits
 

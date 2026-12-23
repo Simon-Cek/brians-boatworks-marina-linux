@@ -408,6 +408,15 @@ menus need), so the "Scan appearance" row and its whole two-pass tick job are re
 menu's "Finish for the X" row is gone too — it only ever bounced back to the paint-kind menu, and the
 finish rows already apply on tap.
 
+**v0.3.29 — pay with cash or BuckMe (2026-12-23):** the root menu gains a "Pay with: Cash/BuckMe"
+row — one tap flips the account, persisted under `vise.storage` (`brians-marina:payment`). Every
+dollar at Brian's follows the choice: buys/repairs/refuels charge the selected account (wallet or
+the BuckMe bank pathset — the same two wardrobe_shop debits, both proven live in the field:
+`cash: wallet=3186 bank=26722`), sale income lands in it, and a job refund goes back to the account
+the charge came from (the job records `paidFrom`, so flipping mid-verify can't misroute a refund).
+This closes the original's BuckMe-registration-price gap — the original charged bank-side; now the
+player chooses.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions

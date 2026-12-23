@@ -247,6 +247,13 @@
 --   appearance" row and its whole two-pass tick job are removed. The finish menu's "Finish for
 --   the X" row is gone too - it only ever bounced back to the paint-kind menu, and the finish
 --   rows already apply on tap.
+-- 0.3.29: pay with cash OR BuckMe. The root menu gains a "Pay with: Cash/BuckMe" row - one tap
+--   flips the account, persisted under vise.storage. Every dollar at Brian's follows the choice:
+--   buys and repairs/refuels charge the chosen account (wallet 0x96F2DE61 or the BuckMe bank
+--   0x545AA73A, the same two pathsets wardrobe_shop debits), sale income lands in it, and a job
+--   refund goes back to the account the charge came from (the job records it, so flipping the
+--   choice mid-verify can't misroute a refund). The original mod's BuckMe registration prices
+--   were bank-side; this makes that choice the player's.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -257,7 +264,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.28"
+local VERSION = "0.3.29"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -669,6 +676,32 @@ end
 -- the balance, -price spends. WALLET is pocket cash, BANK the account (the two stacks).
 local WALLET_PATHSET = 0x96F2DE61
 local BANK_PATHSET = 0x545AA73A
+-- Which account Brian charges and pays: "cash" (pocket wallet) or "buckme" (the bank
+-- account). Picked in the root menu ("Pay with: ..."), persisted under a mod-specific
+-- vise.storage key, and defaulting to cash (the historical behaviour). Both are the game's
+-- own currency pathsets - the same two stacks wardrobe_shop debits.
+local PAY_CASH, PAY_BUCKME = "cash", "buckme"
+local PAY_STORAGE_KEY = "brians-marina:payment"
+local payMethod = PAY_CASH
+local function payPathset()
+    return payMethod == PAY_BUCKME and BANK_PATHSET or WALLET_PATHSET
+end
+local function payName()
+    return payMethod == PAY_BUCKME and "BuckMe" or "Cash"
+end
+local function loadPayMethod()
+    local ok, stored = pcall(vise.storage.get, PAY_STORAGE_KEY)
+    if ok and type(stored) == "table" then
+        local m = stored.method
+        if m == PAY_BUCKME or m == PAY_CASH then payMethod = m end
+    end
+end
+local function savePayMethod()
+    local ok, a = pcall(vise.storage.set, PAY_STORAGE_KEY, { v = 1, method = payMethod })
+    local good = ok and a ~= false
+    say("payment: saved " .. tostring(good) .. " (" .. payMethod .. ")")
+    return good
+end
 -- NOTE: call() returns (value, error, ...); the balance is the FIRST return, not the second.
 local function readBalance(pathset: number): number?
     local balance, err = call("VISE::_ADD_CASH", "u32,i64->i64", pathset, 0)
@@ -683,36 +716,42 @@ local function readBalance(pathset: number): number?
     return balance
 end
 local function getMoney()
-    return readBalance(WALLET_PATHSET)
+    return readBalance(payPathset())
 end
-local function credit(amount)
+-- creditTo() pays into a specific account; credit() pays into the chosen one.
+local function creditTo(pathset: number, amount)
     if amount > 0 then
-        local _, err = call("VISE::_ADD_CASH", "u32,i64->i64", WALLET_PATHSET, amount)
+        local _, err = call("VISE::_ADD_CASH", "u32,i64->i64", pathset, amount)
         if err ~= nil then say("money: credit failed: " .. tostring(err)) end
     end
 end
+local function credit(amount)
+    creditTo(payPathset(), amount)
+end
 -- wardrobe_shop's spend(): refuse when the balance would go down or clamps short, and put
--- back anything the game took on a short spend.
+-- back anything the game took on a short spend. Returns (ok, pathset) so a job refund
+-- (repair/refuel) lands back in the account the charge actually came from.
 local function spend(amount)
-    local before = getMoney()
+    local pathset = payPathset()
+    local before = readBalance(pathset)
     if before == nil then
-        say("money: wallet unavailable")
-        return false
+        say("money: " .. payName() .. " unavailable")
+        return false, pathset
     end
-    if before < amount then return false end
-    local after, err = call("VISE::_ADD_CASH", "u32,i64->i64", WALLET_PATHSET, -amount)
+    if before < amount then return false, pathset end
+    local after, err = call("VISE::_ADD_CASH", "u32,i64->i64", pathset, -amount)
     if err ~= nil or type(after) ~= "number" or after < 0 then
         say("money: spend refused (" .. tostring(err or after) .. ")")
-        return false
+        return false, pathset
     end
     local taken = before - after
     if taken < amount then
-        if taken > 0 then credit(taken) end
-        say("money: wallet clamped short - refunded what it took")
-        return false
+        if taken > 0 then creditTo(pathset, taken) end
+        say("money: " .. payName() .. " clamped short - refunded what it took")
+        return false, pathset
     end
-    say(string.format("money: spent %d, wallet %s -> %s", amount, tostring(before), tostring(after)))
-    return true
+    say(string.format("money: spent %d from %s, %s -> %s", amount, payName(), tostring(before), tostring(after)))
+    return true, pathset
 end
 
 -- ---------- fleet store (vise.storage, the mod's own key-value store) ----------
@@ -1967,6 +2006,7 @@ local function openRoot()
     add("Buy a boat", "buy")
     add("Sell a boat", "sell")
     add("Respray", "respray")
+    add("Pay with: " .. payName(), "payment")
     add("About", "about")
     local descs = {}
     for _, it in ipairs(items) do descs[#descs + 1] = { text = it.text } end
@@ -1982,9 +2022,19 @@ local function openRoot()
             openSellMenu()
         elseif action == "respray" then
             openResprayMenu()
+        elseif action == "payment" then
+            -- One tap flips the account Brian charges and pays (buy/sell/repair/refuel all
+            -- follow it); the toast confirms and the menu reopens so the row shows the choice.
+            payMethod = (payMethod == PAY_CASH) and PAY_BUCKME or PAY_CASH
+            if not savePayMethod() then
+                notice("Brian could not save the payment choice - it reverts next launch.", 5)
+            end
+            notice(string.format("Now paying with %s.", payName()), 4)
+            openRoot()
         elseif action == "about" then
-            notice("Linux remake v" .. VERSION .. ". Buy, recall, store, sell, respray, repair and refuel are all in. " ..
-                "Recall a boat from My fleet and she lands at your saved water spot. Original mod (c) sjackp.", 9)
+            notice("Linux remake v" .. VERSION .. ". Buy, recall, store, sell, respray, repair and refuel are all in, " ..
+                "and you can pay with cash or BuckMe. Recall a boat from My fleet and she lands at your saved water spot. " ..
+                "Original mod (c) sjackp.", 9)
         end
     end)
 end
@@ -2158,8 +2208,9 @@ local function tryRepair(index)
         notice(string.format("The repair costs %s. You have %s.", moneyText(price), moneyText(cash)), 5)
         return
     end
-    if not spend(price) then
-        notice("Brian could not charge your account.", 4)
+    local okPaid, paidFrom = spend(price)
+    if not okPaid then
+        notice("Brian could not charge your " .. payName() .. " account.", 4)
         return
     end
     call("VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
@@ -2192,7 +2243,7 @@ local function tryRepair(index)
         name, hullTag(veh), hullPct(body0), hullPct(engine0), tostring(deform0), table.concat(doors0, ","),
         bodyworkOnly and " (bodywork-only)" or "", price,
         tostring(okClear), tostring(okDoors), tostring(okReset), tostring(okScale), table.concat(doorRepairs, " "), table.concat(diag, " ")))
-    repairJob = { veh = veh, name = name, price = price, damage0 = damage0, deform0 = deform0, doors0 = doors0, bodyworkOnly = bodyworkOnly, wait = 0.0 }
+    repairJob = { veh = veh, name = name, price = price, damage0 = damage0, deform0 = deform0, doors0 = doors0, bodyworkOnly = bodyworkOnly, paidFrom = paidFrom, wait = 0.0 }
     notice(string.format("Brian is mending the %s - %s.", name, moneyText(price)), 4)
     openActiveBoatMenu() -- the job's toast brings the verdict a few seconds later
 end
@@ -2248,14 +2299,15 @@ local function tryRefuel(index)
             moneyText(price), detail, moneyText(cash)), 5)
         return
     end
-    if not spend(price) then
-        notice("Brian could not charge your account.", 4)
+    local okPaid, paidFrom = spend(price)
+    if not okPaid then
+        notice("Brian could not charge your " .. payName() .. " account.", 4)
         return
     end
     call("VEHICLE::_SET_PETROL_LEVEL_FRACTION", "h,f32->", veh, 1.0)
     say(string.format("refuel: the %s (hull %s) tank %s - fill fired, verifying, charged %d (%s)",
         name, hullTag(veh), hullPct(petrol0), price, detail))
-    refuelJob = { veh = veh, name = name, price = price, wait = 0.0 }
+    refuelJob = { veh = veh, name = name, price = price, paidFrom = paidFrom, wait = 0.0 }
     notice(string.format("Brian is filling the %s up - %s.", name, moneyText(price)), 4)
     openActiveBoatMenu() -- the job's toast brings the verdict a few seconds later
 end
@@ -2287,7 +2339,7 @@ local function tickRepairJob(dt)
     if not j then return end
     j.wait += dt
     if not entityExists(j.veh) then
-        credit(j.price)
+        creditTo(j.paidFrom or payPathset(), j.price)
         say(string.format("repair: the %s is gone mid-mend - refund of %d issued", j.name, j.price))
         notice("The hull slipped away mid-mend - Brian refunded you.", 5)
         repairJob = nil
@@ -2322,7 +2374,7 @@ local function tickRepairJob(dt)
         return
     end
     if j.wait >= SERVICE_VERIFY_TIMEOUT then
-        credit(j.price)
+        creditTo(j.paidFrom or payPathset(), j.price)
         say(string.format("repair: the %s never mended (damage still %s, deform still %s, doors still [%s] after %.0fs) - refund of %d issued",
             j.name, hullPct(damage), tostring(deform), table.concat(doorsNow, ","), j.wait, j.price))
         notice("Brian's tools slipped - she did not mend, and you were not charged.", 6)
@@ -2336,7 +2388,7 @@ local function tickRefuelJob(dt)
     if not j then return end
     j.wait += dt
     if not entityExists(j.veh) then
-        credit(j.price)
+        creditTo(j.paidFrom or payPathset(), j.price)
         say(string.format("refuel: the %s is gone mid-fill - refund of %d issued", j.name, j.price))
         notice("The hull slipped away mid-fill - Brian refunded you.", 5)
         refuelJob = nil
@@ -2351,7 +2403,7 @@ local function tickRefuelJob(dt)
         return
     end
     if j.wait >= SERVICE_VERIFY_TIMEOUT then
-        credit(j.price)
+        creditTo(j.paidFrom or payPathset(), j.price)
         say(string.format("refuel: the %s never filled (tank still %s after %.0fs) - refund of %d issued",
             j.name, hullPct(petrol), j.wait, j.price))
         notice("The pump slipped - she did not fill up, and you were not charged.", 6)
@@ -2444,6 +2496,7 @@ end
 
 local toldCash = false
 loadFleet()
+loadPayMethod()
 say("v" .. VERSION .. " loaded (store that actually stores + water-aware recall + respray + finishes + repair & refuel). GameUI " ..
     (okUI and "found" or "NOT found (blip/menu need scripts/lib/game_ui.luau)"))
 
