@@ -424,6 +424,13 @@ tryBuy re-checks the balance anyway). Selling opens the same picker for where th
 accounts always offered — selling needs no balance). The picked account is saved, so the root "Pay
 with:" row — which repairs/refuels still use as their default — follows it.
 
+**v0.3.31 — every transaction asks, at the point of sale (2026-12-23):** repairs and refuels gain
+the same Cash/BuckMe picker buy/sell have — after the price confirm, one row per account with its
+balance, whichever cannot cover the price greyed out — and the root "Pay with:" row is **removed**
+(it only ever set the account for repairs/refuels, which now pick like everything else). So all four
+money flows (buy / sell / repair / refuel) now ask which account at the moment you choose it; the
+picked account is still saved, and a service refund still returns to the account it was charged from.
+
 Later (your call): unique-preset variants, dockmaster NPC, phone icon, livery/gear/interior shops.
 
 ## 8. Risks & open questions

@@ -35,7 +35,7 @@ Make sure VISE is installed and enabled (`vise = true` in
 `~/.local/share/PengVIn/mods/.pengvin/state.toml`) and that this mod is enabled
 (`brians-marina = true` there, or rely on `enabled = true` in its `mod.toml`). Start the
 game: VISE logs `staged Luau scripts from .../brians-marina/scripts`, followed by
-`brians-marina: v0.3.30 loaded ...`.
+`brians-marina: v0.3.31 loaded ...`.
 
 ### Rebuilding the bridge (optional)
 
@@ -57,11 +57,12 @@ See `pengvin/brians-marina/README.md` for the details.
    interaction prompt (E) are at the **boat ramp**, just south-west of the hoist.
 2. Press the prompt to open Brian's menu. The boat you have **out** leads the list (her row only
    appears while one is out), and picking a boat, colour or finish applies it right away — no
-   confirmation step (Repair and Refuel still confirm their price):
+   confirmation step. Anything that moves money asks **which account** (Cash / BuckMe) at the
+   moment you choose it:
    - **<boat name> (Active)** — the hull you have **out**: her live **bodywork / engine / hull /
      tank** percentages, then **Repair** (damage-scaled — a share of her purchase price) or
-     **Refuel** (per gallon, at the game's own Key Lento pump price). Each confirms with its
-     price before any money moves.
+     **Refuel** (per gallon, at the game's own Key Lento pump price). Each confirms its price,
+     then asks **Cash or BuckMe** — greying out the account you cannot afford — before any money moves.
    - **My fleet** — your boats (up to 5). Each row carries the tap that acts on her: **(get)**
      recalls a stored hull to the water at your **saved spot** (see Known limits), **(store)**
      puts the out one away. Only **one boat is out at a time** — recalling a new one puts the
@@ -74,9 +75,6 @@ See `pengvin/brians-marina/README.md` for the details.
      the income lands — **Cash** or **BuckMe** (both always offered; selling needs no balance).
    - **Respray** — **Paint a boat** in one of 61 colours or change its **finish** (gloss,
      metallic, matte metallic — free, like the original's shop).
-   - **Pay with: Cash / BuckMe** — the account Brian charges for **repairs and refuels** (they
-     have no picker of their own). One tap flips it and the choice is remembered; the buy/sell
-     pickers update it too, and a service refund always goes back to the account it was charged from.
    - **About** — version and credits.
 3. A recalled hull lands afloat at your saved water spot; board it and drive/sail off.
 
@@ -97,9 +95,10 @@ can be recalled again.
   entity.
 - **Money** uses `VISE::_ADD_CASH` against the game's two currency pathsets — the wallet
   (pocket cash) and the **BuckMe** bank account — the same cash path the wardrobe/bank mods
-  use. Buying opens a picker that shows each balance and **greys out the account you cannot
-  afford**; selling asks where the income lands; repairs/refuels charge the account set by the
-  root **Pay with** row. A service refund always goes back to the account the charge came from.
+  use. **Every transaction that moves money asks which account, at that moment**: buying (and
+  repairs/refuels) opens a picker showing each balance and **greys out the account you cannot
+  afford**; selling asks where the income lands (both always offered). A service refund always
+  goes back to the account the charge came from.
   (`PED::SET_PED_MONEY` reads a separate carried-cash field that stays 0 in this build.)
 - **Respray/paint** uses the game's equipment/mod-item system (the original's approach),
   not vehicle presets: each of 61 named swatches is six item hashes fitted to the boat's
@@ -114,10 +113,10 @@ can be recalled again.
   re-fit the colour the boat was wearing, verify both, and if the colour does not come back
   the original type items go back on and the record rolls back. Finishes are stored per boat
   and re-applied on recall.
-- **Repair & refuel** live under one **Active boat** menu item, and both charge money through
-  the account set by the root **Pay with** row — then verify over the following seconds (the
-  health/fuel setters land through the game's ECS queue, not instantly), with a refund if the
-  hull never improves. **Repair** costs
+- **Repair & refuel** live under one **Active boat** menu item. Both confirm their price, then
+  ask which account to charge (**Cash**/**BuckMe** picker, same grey-out as buying), then verify
+  over the following seconds (the health/fuel setters land through the game's ECS queue, not
+  instantly), refunding the account charged if the hull never improves. **Repair** costs
   the worse of body/engine shortfall × purchase price × `REPAIR_RATE`, then restores health via
   `SET_VEHICLE_FIXED` + the two health setters (this build reports vehicle health as normalized
   0.0–1.0 floats).
@@ -154,8 +153,9 @@ can be recalled again.
   price a 100%-damaged boat costs to mend), `FULL_TANK_FEE` (fill-up fallback for a hull whose
   capacity probe cannot be read), `CAPACITY_IS_LITERS` (unit switch for the probe), and the
   `LOG_TELEMETRY` calibration logger (`TELEMETRY_EVERY` seconds).
-- The payment account (cash or BuckMe) is not a constant — it is a runtime menu choice
-  ("Pay with: ..."), persisted in `vise.storage` like the fleet.
+- The payment account (cash or BuckMe) is not a constant — every transaction that moves money
+  (buy, sell, repair, refuel) asks which account to use at that moment, via a picker that greys
+  out an account you cannot afford (selling offers both, since it needs no balance).
 
 ## Known limits
 

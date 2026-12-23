@@ -260,6 +260,12 @@
 --   opens the same picker for where the income lands (both accounts always offered; selling needs
 --   no balance). The picked account is saved, so the root "Pay with:" row (which repairs/refuels
 --   still use as their default) follows it. tryBuy's own affordability check still guards the charge.
+-- 0.3.31: every dollar at Brian's now asks which account, at the point of sale. Repairs and refuels
+--   gain the same Cash/BuckMe picker buy/sell have - after the price confirm, one row per account
+--   with its balance, whichever cannot cover the price greyed out - and the root "Pay with:" row is
+--   gone (it only ever set the account for repairs/refuels, which now pick like everything else).
+--   The picked account is still saved, and a service refund still goes back to the account the
+--   charge came from.
 --
 -- Two VISE-build quirks this script works around (both with patterns proven by other mods):
 -- * this VISE has no VISE::_SET_TEXT_LABEL (the profile lacks hooks.text_labels), so the
@@ -270,7 +276,7 @@
 --   vise.storage (the mod's own key-value store) instead - which is where the original mod
 --   kept boat data too (files under %LOCALAPPDATA%, not the save file).
 
-local VERSION = "0.3.30"
+local VERSION = "0.3.31"
 local ENABLED = true
 
 local okUI, GameUI = pcall(require, "game_ui")
@@ -683,9 +689,10 @@ end
 local WALLET_PATHSET = 0x96F2DE61
 local BANK_PATHSET = 0x545AA73A
 -- Which account Brian charges and pays: "cash" (pocket wallet) or "buckme" (the bank
--- account). Picked in the root menu ("Pay with: ..."), persisted under a mod-specific
--- vise.storage key, and defaulting to cash (the historical behaviour). Both are the game's
--- own currency pathsets - the same two stacks wardrobe_shop debits.
+-- account). Every transaction that moves money asks via a picker at the point of sale
+-- (buy/sell/repair/refuel), which sets this before charging; persisted under a mod-specific
+-- vise.storage key, defaulting to cash. Both are the game's own currency pathsets - the
+-- same two stacks wardrobe_shop debits.
 local PAY_CASH, PAY_BUCKME = "cash", "buckme"
 local PAY_STORAGE_KEY = "brians-marina:payment"
 local payMethod = PAY_CASH
@@ -2079,7 +2086,6 @@ local function openRoot()
     add("Buy a boat", "buy")
     add("Sell a boat", "sell")
     add("Respray", "respray")
-    add("Pay with: " .. payName(), "payment")
     add("About", "about")
     local descs = {}
     for _, it in ipairs(items) do descs[#descs + 1] = { text = it.text } end
@@ -2095,15 +2101,6 @@ local function openRoot()
             openSellMenu()
         elseif action == "respray" then
             openResprayMenu()
-        elseif action == "payment" then
-            -- One tap flips the account Brian charges and pays (buy/sell/repair/refuel all
-            -- follow it); the toast confirms and the menu reopens so the row shows the choice.
-            payMethod = (payMethod == PAY_CASH) and PAY_BUCKME or PAY_CASH
-            if not savePayMethod() then
-                notice("Brian could not save the payment choice - it reverts next launch.", 5)
-            end
-            notice(string.format("Now paying with %s.", payName()), 4)
-            openRoot()
         elseif action == "about" then
             notice("Linux remake v" .. VERSION .. ". Buy, recall, store, sell, respray, repair and refuel are all in, " ..
                 "and you can pay with cash or BuckMe. Recall a boat from My fleet and she lands at your saved water spot. " ..
@@ -2321,6 +2318,10 @@ local function tryRepair(index)
     openActiveBoatMenu() -- the job's toast brings the verdict a few seconds later
 end
 
+-- Forward declaration: the confirm's "yes" opens the account picker (defined after it), whose
+-- Back returns to this menu - same pattern as openBuyPayMenu.
+local openRepairPayMenu
+
 local function openRepairConfirm(index)
     local b, veh, name = outBoatFor(index)
     if not b then return end
@@ -2334,7 +2335,40 @@ local function openRepairConfirm(index)
         { text = string.format("Repair the %s for %s?", name, moneyText(price)) },
         { text = "Back" },
     }, function(choice: number)
-        if choice == 1 then tryRepair(index) else openActiveBoatMenu() end
+        -- the price confirm stays; "yes" now picks the account before any money moves
+        if choice == 1 then openRepairPayMenu(index, price) else openActiveBoatMenu() end
+    end)
+end
+
+-- The account picker after the repair confirm: one row per account with its balance, and
+-- whichever cannot cover the price is greyed out (the list menu blocks A on it; tryRepair
+-- re-checks the balance anyway). Tapping an enabled row makes that account the payment method
+-- (saved - it is also what a mid-mend refund goes back to) and mends.
+openRepairPayMenu = function(index, price)
+    local w = readBalance(WALLET_PATHSET)
+    local b = readBalance(BANK_PATHSET)
+    local cashOk = (w ~= nil) and (w >= price)
+    local buckOk = (b ~= nil) and (b >= price)
+    local descs = {
+        { text = string.format("Pay with Cash - you have %s", w and moneyText(w) or "unknown"), enabled = cashOk },
+        { text = string.format("Pay with BuckMe - you have %s", b and moneyText(b) or "unknown"), enabled = buckOk },
+        { text = "Back" },
+    }
+    if not cashOk and not buckOk then
+        notice(string.format("You cannot afford the repair (%s) with either account.", moneyText(price)), 5)
+    end
+    openList(descs, function(sel: number)
+        if sel == 1 then
+            payMethod = PAY_CASH
+            savePayMethod()
+            tryRepair(index)
+        elseif sel == 2 then
+            payMethod = PAY_BUCKME
+            savePayMethod()
+            tryRepair(index)
+        else
+            openActiveBoatMenu()
+        end
     end)
 end
 
@@ -2385,6 +2419,9 @@ local function tryRefuel(index)
     openActiveBoatMenu() -- the job's toast brings the verdict a few seconds later
 end
 
+-- Forward declaration: the confirm's "yes" opens the account picker (defined after it).
+local openRefuelPayMenu
+
 local function openRefuelConfirm(index)
     local b, veh, name = outBoatFor(index)
     if not b then return end
@@ -2402,7 +2439,38 @@ local function openRefuelConfirm(index)
         { text = string.format("Refuel the %s - %s for %s?", name, detail, moneyText(price)) },
         { text = "Back" },
     }, function(choice: number)
-        if choice == 1 then tryRefuel(index) else openActiveBoatMenu() end
+        -- the price confirm stays; "yes" now picks the account before any money moves
+        if choice == 1 then openRefuelPayMenu(index, price) else openActiveBoatMenu() end
+    end)
+end
+
+-- The account picker after the refuel confirm: same shape as the repair one - one row per
+-- account with its balance, whichever cannot cover the price greyed out. tryRefuel re-checks.
+openRefuelPayMenu = function(index, price)
+    local w = readBalance(WALLET_PATHSET)
+    local b = readBalance(BANK_PATHSET)
+    local cashOk = (w ~= nil) and (w >= price)
+    local buckOk = (b ~= nil) and (b >= price)
+    local descs = {
+        { text = string.format("Pay with Cash - you have %s", w and moneyText(w) or "unknown"), enabled = cashOk },
+        { text = string.format("Pay with BuckMe - you have %s", b and moneyText(b) or "unknown"), enabled = buckOk },
+        { text = "Back" },
+    }
+    if not cashOk and not buckOk then
+        notice(string.format("You cannot afford the fill-up (%s) with either account.", moneyText(price)), 5)
+    end
+    openList(descs, function(sel: number)
+        if sel == 1 then
+            payMethod = PAY_CASH
+            savePayMethod()
+            tryRefuel(index)
+        elseif sel == 2 then
+            payMethod = PAY_BUCKME
+            savePayMethod()
+            tryRefuel(index)
+        else
+            openActiveBoatMenu()
+        end
     end)
 end
 
